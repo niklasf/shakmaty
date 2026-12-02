@@ -126,7 +126,7 @@ pub use position::{
     Chess, FromSetup, KnownOutcome, Outcome, ParseOutcomeError, PlayError, Position, PositionError,
     PositionErrorKinds,
 };
-pub use role::{ByRole, Role};
+pub use role::{ByRole, ParseRoleError, Role};
 pub use setup::{Castles, Setup};
 pub use square::{File, ParseSquareError, Rank, Square};
 pub use types::{CastlingMode, EnPassantMode, Piece, RemainingChecks};

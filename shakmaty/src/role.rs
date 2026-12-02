@@ -1,7 +1,8 @@
 use core::{
     array,
     convert::{Infallible, identity},
-    num, ops, ptr,
+    error, fmt, num, ops, ptr,
+    str::FromStr,
 };
 
 use crate::{ByColor, Color, Piece, util::out_of_range_error};
@@ -114,6 +115,40 @@ impl Role {
         Role::Queen,
         Role::King,
     ];
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Error when parsing an invalid role name.
+#[derive(Clone, Debug)]
+pub struct ParseRoleError;
+
+impl fmt::Display for ParseRoleError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid role")
+    }
+}
+
+impl error::Error for ParseRoleError {}
+
+impl FromStr for Role {
+    type Err = ParseRoleError;
+
+    fn from_str(name: &str) -> Result<Role, ParseRoleError> {
+        Ok(match name {
+            "pawn" => Role::Pawn,
+            "knight" => Role::Knight,
+            "bishop" => Role::Bishop,
+            "rook" => Role::Rook,
+            "queen" => Role::Queen,
+            "king" => Role::King,
+            _ => return Err(ParseRoleError),
+        })
+    }
 }
 
 from_enum_as_int_impl! { Role, u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 usize isize }

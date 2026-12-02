@@ -32,14 +32,6 @@ impl Color {
         self.fold_wb('w', 'b')
     }
 
-    fn from_name(name: &str) -> Option<Color> {
-        Some(match name {
-            "white" => Color::White,
-            "black" => Color::Black,
-            _ => return None,
-        })
-    }
-
     /// `white` or `black`.
     pub const fn name(self) -> &'static str {
         match self {
@@ -179,8 +171,12 @@ impl error::Error for ParseColorError {}
 impl FromStr for Color {
     type Err = ParseColorError;
 
-    fn from_str(s: &str) -> Result<Color, ParseColorError> {
-        Color::from_name(s).ok_or(ParseColorError)
+    fn from_str(name: &str) -> Result<Color, ParseColorError> {
+        Ok(match name {
+            "white" => Color::White,
+            "black" => Color::Black,
+            _ => return Err(ParseColorError),
+        })
     }
 }
 
