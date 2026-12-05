@@ -1210,24 +1210,7 @@ impl Position for Chess {
                 .board()
                 .king_of(self.turn())
                 .expect("king in standard chess");
-
-            let has_ep = gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
-
-            let checkers = self.checkers();
-            if checkers.is_empty() {
-                let target = !self.us();
-                gen_non_king(self, target, moves);
-                gen_safe_king(self, king, target, moves);
-                gen_castling_moves(self, &self.castles, king, CastlingSide::KingSide, moves);
-                gen_castling_moves(self, &self.castles, king, CastlingSide::QueenSide, moves);
-            } else {
-                evasions(self, king, checkers, moves);
-            }
-
-            let blockers = slider_blockers(self.board(), self.them(), king);
-            if blockers.any() || has_ep {
-                moves.retain(|m| is_safe(self, king, *m, blockers));
-            }
+            gen_legal(self, &self.castles, self.ep_square, king, moves);
         })
     }
 
@@ -1248,8 +1231,7 @@ impl Position for Chess {
                     .board()
                     .king_of(self.turn())
                     .expect("king in standard chess");
-                let blockers = slider_blockers(self.board(), self.them(), king);
-                moves.retain(|m| is_safe(self, king, *m, blockers));
+                moves.retain(|m| is_safe(self, king, *m, Bitboard::EMPTY));
             }
         })
     }
@@ -1269,9 +1251,9 @@ impl Position for Chess {
                 moves.retain(|m| m.is_promotion());
             }
 
-            let blockers = slider_blockers(self.board(), self.them(), king);
-            if blockers.any() {
-                moves.retain(|m| is_safe(self, king, *m, blockers));
+            let pinned = pinned(self, king);
+            if pinned.any() {
+                moves.retain(|m| is_safe(self, king, *m, pinned));
             }
         })
     }
@@ -1319,9 +1301,9 @@ impl Position for Chess {
                 && self.ep_square.map(Square::from) == Some(to)
                 && gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
 
-            let blockers = slider_blockers(self.board(), self.them(), king);
-            if blockers.any() || has_ep {
-                moves.retain(|m| is_safe(self, king, *m, blockers));
+            let pinned = pinned(self, king);
+            if pinned.any() || has_ep {
+                moves.retain(|m| is_safe(self, king, *m, pinned));
             }
         })
     }
@@ -2841,25 +2823,47 @@ pub(crate) mod variant {
                 }
 
                 // Generate all legal moves (no castling, no ep).
-                let target = !self.us();
-                gen_non_king(self, target, moves);
                 let king = self
                     .board()
                     .king_of(self.turn())
                     .expect("king in racingkings");
-                gen_safe_king(self, king, target, moves);
+                gen_legal(self, &self.castles, None, king, moves);
 
-                let blockers = slider_blockers(self.board(), self.them(), king);
-                if blockers.any() {
-                    moves.retain(|m| is_safe(self, king, *m, blockers));
-                }
-
-                // Do not allow giving check. This could be implemented more
-                // efficiently.
-                moves.retain(|m| {
-                    let mut after = self.clone();
-                    after.play_unchecked(*m);
-                    !after.is_check()
+                // Do not allow giving check.
+                let their_king = self
+                    .board()
+                    .king_of(!self.turn())
+                    .expect("king in racingkings");
+                let occupied = self.board().occupied();
+                let knight_checks = attacks::knight_attacks(their_king);
+                let bishop_checks = attacks::bishop_attacks(their_king, occupied);
+                let rook_checks = attacks::rook_attacks(their_king, occupied);
+                let discoverers = slider_blockers(self.board(), self.us(), their_king) & self.us();
+                moves.retain(|m| match *m {
+                    Move::Normal {
+                        role,
+                        from,
+                        to,
+                        promotion: None,
+                        ..
+                    } if role != Role::Pawn => {
+                        let checks = match role {
+                            Role::Knight => knight_checks,
+                            Role::Bishop => bishop_checks,
+                            Role::Rook => rook_checks,
+                            Role::Queen => bishop_checks | rook_checks,
+                            Role::Pawn | Role::King => Bitboard::EMPTY,
+                        };
+                        !checks.contains(to)
+                            && (!discoverers.contains(from)
+                                || attacks::aligned(from, to, their_king))
+                    }
+                    _ => {
+                        // Not expected in Racing Kings.
+                        let mut after = self.clone();
+                        after.play_unchecked(*m);
+                        !after.is_check()
+                    }
                 });
             })
         }
@@ -3109,39 +3113,12 @@ pub(crate) mod variant {
 
         fn legal_moves(&self) -> MoveList {
             build_move_list((), move |(), moves| {
-                let king = self.board().king_of(self.turn());
-                let has_ep = gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
-
-                let checkers = self.checkers();
-                if checkers.is_empty() {
-                    let target = !self.us();
-                    gen_non_king(self, target, moves);
-                    if let Some(king) = king {
-                        gen_safe_king(self, king, target, moves);
-                        gen_castling_moves(
-                            self,
-                            &self.castles,
-                            king,
-                            CastlingSide::KingSide,
-                            moves,
-                        );
-                        gen_castling_moves(
-                            self,
-                            &self.castles,
-                            king,
-                            CastlingSide::QueenSide,
-                            moves,
-                        );
-                    }
+                if let Some(king) = self.board().king_of(self.turn()) {
+                    gen_legal(self, &self.castles, self.ep_square, king, moves);
                 } else {
-                    evasions(self, king.expect("king in check"), checkers, moves);
-                }
-
-                if let Some(king) = king {
-                    let blockers = slider_blockers(self.board(), self.them(), king);
-                    if blockers.any() || has_ep {
-                        moves.retain(|m| is_safe(self, king, *m, blockers));
-                    }
+                    // The horde has no king that could be in danger.
+                    gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
+                    gen_non_king(self, !self.us(), moves);
                 }
             })
         }
@@ -3758,6 +3735,134 @@ const fn is_standard_material(board: &Board, color: Color) -> bool {
     board.pawns().intersect_const(our).count() + promoted_pieces <= 8
 }
 
+fn gen_legal<P: Position>(
+    pos: &P,
+    castles: &Castles,
+    ep_square: Option<EnPassant>,
+    king: Square,
+    moves: &mut MoveList,
+) {
+    let us = pos.us();
+    let occupied = pos.board().occupied();
+    let pinned = pinned(pos, king);
+    let checkers = pos.checkers();
+
+    if let Some(EnPassant(to)) = ep_square {
+        (pos.our(Role::Pawn) & attacks::pawn_attacks(!pos.turn(), to)).for_each(|from| {
+            let m = Move::EnPassant { from, to };
+            if is_safe(pos, king, m, pinned) {
+                moves.push(m);
+            }
+        });
+    }
+
+    let king_target = attacks::king_attacks(king) & !us;
+
+    if checkers.is_empty() {
+        gen_non_king_pinned(pos, king, pinned, !us, moves);
+
+        let castling_rooks = CastlingSide::ALL.map(|side| {
+            castles.rook(pos.turn(), side).filter(|rook| {
+                (castles.path(pos.turn(), side) & occupied).is_empty() && !pinned.contains(*rook)
+            })
+        });
+
+        if king_target.any() || castling_rooks.iter().any(Option::is_some) {
+            let attacked = attacked(pos.board(), !pos.turn(), occupied ^ king);
+            push_king_moves(pos, king, king_target & !attacked, moves);
+            for (side, rook) in CastlingSide::ALL.into_iter().zip(castling_rooks) {
+                if let Some(rook) = rook {
+                    let king_to = side.king_to(pos.turn());
+                    if (attacks::between(king, king_to).with(king_to) & attacked).is_empty() {
+                        moves.push(Move::Castle { king, rook });
+                    }
+                }
+            }
+        }
+    } else {
+        if king_target.any() {
+            let attacked = attacked(pos.board(), !pos.turn(), occupied ^ king);
+            push_king_moves(pos, king, king_target & !attacked, moves);
+        }
+
+        if let Some(checker) = checkers.single_square() {
+            let target = attacks::between(king, checker).with(checker);
+            gen_non_king_pinned(pos, king, pinned, target, moves);
+        }
+    }
+}
+
+fn gen_non_king_pinned<P: Position>(
+    pos: &P,
+    king: Square,
+    pinned: Bitboard,
+    target: Bitboard,
+    moves: &mut MoveList,
+) {
+    if pinned.is_empty() {
+        gen_non_king(pos, target, moves);
+        return;
+    }
+
+    let pawns = pos.our(Role::Pawn);
+    let unpinned = !pinned;
+    let west = pos
+        .turn()
+        .fold_wb(Direction::NorthWest, Direction::SouthWest);
+    let east = pos
+        .turn()
+        .fold_wb(Direction::NorthEast, Direction::SouthEast);
+    let mut west_capturers = pawns & unpinned;
+    let mut east_capturers = pawns & unpinned;
+    let mut pushers = pawns & unpinned;
+    (pawns & pinned).for_each(|from| {
+        let line = attacks::ray(king, from);
+        let from = Bitboard::from(from);
+        if (west.translate(from) & line).any() {
+            west_capturers |= from;
+        } else if (east.translate(from) & line).any() {
+            east_capturers |= from;
+        } else if (from.shift(pos.turn().fold_wb(8, -8)) & line).any() {
+            pushers |= from;
+        }
+    });
+    gen_pawn_moves_from(pos, west_capturers, east_capturers, pushers, target, moves);
+
+    KnightTag::gen_moves_from(pos, pos.our(Role::Knight) & unpinned, target, moves);
+
+    BishopTag::gen_moves_pinned(pos, king, pinned, target, moves);
+    RookTag::gen_moves_pinned(pos, king, pinned, target, moves);
+    QueenTag::gen_moves_pinned(pos, king, pinned, target, moves);
+}
+
+fn push_king_moves<P: Position>(pos: &P, king: Square, to: Bitboard, moves: &mut MoveList) {
+    to.for_each(|to| {
+        moves.push(Move::Normal {
+            role: Role::King,
+            from: king,
+            capture: pos.board().role_at(to),
+            to,
+            promotion: None,
+        });
+    });
+}
+
+fn attacked(board: &Board, attacker: Color, occupied: Bitboard) -> Bitboard {
+    let theirs = board.by_color(attacker);
+    let pawns = board.pawns() & theirs;
+    let mut attacked = attacker.fold_wb(
+        Direction::NorthWest.translate(pawns) | Direction::NorthEast.translate(pawns),
+        Direction::SouthWest.translate(pawns) | Direction::SouthEast.translate(pawns),
+    );
+    (board.knights() & theirs).for_each(|sq| attacked |= attacks::knight_attacks(sq));
+    (board.bishops_and_queens() & theirs)
+        .for_each(|sq| attacked |= attacks::bishop_attacks(sq, occupied));
+    (board.rooks_and_queens() & theirs)
+        .for_each(|sq| attacked |= attacks::rook_attacks(sq, occupied));
+    (board.kings() & theirs).for_each(|sq| attacked |= attacks::king_attacks(sq));
+    attacked
+}
+
 fn gen_non_king<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
     gen_pawn_moves(pos, target, moves);
     KnightTag::gen_moves(pos, target, moves);
@@ -3845,7 +3950,17 @@ trait Stepper {
     fn attacks(from: Square) -> Bitboard;
 
     fn gen_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
-        pos.our(Self::ROLE).for_each(|from| {
+        Self::gen_moves_from(pos, pos.our(Self::ROLE), target, moves);
+    }
+
+    #[inline(always)]
+    fn gen_moves_from<P: Position>(
+        pos: &P,
+        from: Bitboard,
+        target: Bitboard,
+        moves: &mut MoveList,
+    ) {
+        from.for_each(|from| {
             (Self::attacks(from) & target).for_each(|to| {
                 moves.push(Move::Normal {
                     role: Self::ROLE,
@@ -3866,6 +3981,31 @@ trait Slider {
 
     fn gen_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
         pos.our(Self::ROLE).for_each(|from| {
+            (Self::attacks(from, pos.board().occupied()) & target).for_each(|to| {
+                moves.push(Move::Normal {
+                    role: Self::ROLE,
+                    from,
+                    capture: pos.board().role_at(to),
+                    to,
+                    promotion: None,
+                });
+            });
+        });
+    }
+
+    fn gen_moves_pinned<P: Position>(
+        pos: &P,
+        king: Square,
+        pinned: Bitboard,
+        target: Bitboard,
+        moves: &mut MoveList,
+    ) {
+        pos.our(Self::ROLE).for_each(|from| {
+            let target = if pinned.contains(from) {
+                target & attacks::ray(king, from)
+            } else {
+                target
+            };
             (Self::attacks(from, pos.board().occupied()) & target).for_each(|to| {
                 moves.push(Move::Normal {
                     role: Self::ROLE,
@@ -3921,6 +4061,19 @@ impl Slider for QueenTag {
 }
 
 fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
+    let pawns = pos.our(Role::Pawn);
+    gen_pawn_moves_from(pos, pawns, pawns, pawns, target, moves);
+}
+
+#[inline(always)]
+fn gen_pawn_moves_from<P: Position>(
+    pos: &P,
+    west_capturers: Bitboard,
+    east_capturers: Bitboard,
+    pushers: Bitboard,
+    target: Bitboard,
+    moves: &mut MoveList,
+) {
     // Safety of unchecked offset calculations: If we shift a set of squares
     // by an offset, then the negated offset is valid for all resulting
     // squares.
@@ -3929,11 +4082,12 @@ fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) 
     #[inline(always)]
     fn gen_pawn_captures<P: Position>(
         pos: &P,
+        pawns: Bitboard,
         dir: Direction,
         target: Bitboard,
         moves: &mut MoveList,
     ) {
-        let captures = dir.translate(pos.our(Role::Pawn)) & pos.them() & target;
+        let captures = dir.translate(pawns) & pos.them() & target;
 
         (captures & !Bitboard::BACKRANKS).for_each(|to| {
             // Safety: See above.
@@ -3955,6 +4109,7 @@ fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) 
     }
     gen_pawn_captures(
         pos,
+        west_capturers,
         pos.turn()
             .fold_wb(Direction::NorthWest, Direction::SouthWest),
         target,
@@ -3962,6 +4117,7 @@ fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) 
     );
     gen_pawn_captures(
         pos,
+        east_capturers,
         pos.turn()
             .fold_wb(Direction::NorthEast, Direction::SouthEast),
         target,
@@ -3969,8 +4125,7 @@ fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) 
     );
 
     // Generate single-step advances.
-    let single_moves =
-        pos.our(Role::Pawn).shift(pos.turn().fold_wb(8, -8)) & !pos.board().occupied();
+    let single_moves = pushers.shift(pos.turn().fold_wb(8, -8)) & !pos.board().occupied();
 
     (single_moves & target & !Bitboard::BACKRANKS).for_each(|to| {
         // Safety: See above.
@@ -4053,6 +4208,10 @@ fn slider_blockers(board: &Board, enemy: Bitboard, king: Square) -> Bitboard {
     });
 
     blockers
+}
+
+fn pinned<P: Position>(pos: &P, king: Square) -> Bitboard {
+    slider_blockers(pos.board(), pos.them(), king) & pos.us()
 }
 
 fn is_safe<P: Position>(pos: &P, king: Square, m: Move, blockers: Bitboard) -> bool {
@@ -4374,6 +4533,36 @@ mod tests {
                 winner: Color::White
             })
         );
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_racing_kings_impossible_check() {
+        use super::variant::RacingKings;
+
+        // Checks are impossible in Racing Kings, but if they are explicitly
+        // allowed, they must be evaded.
+        let pos = "3R4/8/q4k2/2B5/1NK5/3b4/8/8 w - - 0 1"
+            .parse::<Fen>()
+            .expect("valid fen")
+            .into_position::<RacingKings>(CastlingMode::Standard)
+            .or_else(PositionError::ignore_impossible_check)
+            .expect("legal position");
+        assert!(pos.is_check());
+        let moves = pos.legal_moves();
+        assert!(!moves.is_empty());
+        for m in moves {
+            let mut after = pos.clone();
+            after.play_unchecked(m);
+            let king = after.board().king_of(White).expect("white king");
+            assert!(
+                after
+                    .board()
+                    .attacks_to(king, Black, after.board().occupied())
+                    .is_empty(),
+                "{m} evades check"
+            );
+        }
     }
 
     #[cfg(feature = "variant")]
