@@ -1264,47 +1264,7 @@ impl Position for Chess {
                 .board()
                 .king_of(self.turn())
                 .expect("king in standard chess");
-            let checkers = self.checkers();
-
-            if checkers.is_empty() {
-                let piece_from = match role {
-                    Role::Pawn | Role::King => Bitboard(0),
-                    Role::Knight => attacks::knight_attacks(to),
-                    Role::Bishop => attacks::bishop_attacks(to, self.board().occupied()),
-                    Role::Rook => attacks::rook_attacks(to, self.board().occupied()),
-                    Role::Queen => attacks::queen_attacks(to, self.board().occupied()),
-                };
-
-                if !self.us().contains(to) {
-                    match role {
-                        Role::Pawn => gen_pawn_moves(self, Bitboard::from_square(to), moves),
-                        Role::King => gen_safe_king(self, king, Bitboard::from_square(to), moves),
-                        _ => {}
-                    }
-
-                    (piece_from & self.our(role)).for_each(|from| {
-                        moves.push(Move::Normal {
-                            role,
-                            from,
-                            capture: self.board().role_at(to),
-                            to,
-                            promotion: None,
-                        });
-                    });
-                }
-            } else {
-                evasions(self, king, checkers, moves);
-                moves.retain(|m| is_san_candidate(role, to, *m));
-            }
-
-            let has_ep = role == Role::Pawn
-                && self.ep_square.map(Square::from) == Some(to)
-                && gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
-
-            let pinned = pinned(self, king);
-            if pinned.any() || has_ep {
-                moves.retain(|m| is_safe(self, king, *m, pinned));
-            }
+            gen_san_candidates(self, king, role, to, moves);
         })
     }
 
@@ -3785,6 +3745,87 @@ fn gen_legal<P: Position>(pos: &P, king: Square, moves: &mut MoveList) {
             gen_non_king_pinned(pos, king, pinned, target, moves);
         }
     }
+}
+
+fn gen_san_candidates<P: Position>(
+    pos: &P,
+    king: Square,
+    role: Role,
+    to: Square,
+    moves: &mut MoveList,
+) {
+    if pos.us().contains(to) {
+        return;
+    }
+
+    let board = pos.board();
+    let occupied = board.occupied();
+    let them = !pos.turn();
+
+    match role {
+        Role::Pawn => {
+            gen_pawn_moves(pos, Bitboard::from(to), moves);
+            if pos.maybe_ep_square() == Some(to) {
+                (pos.our(Role::Pawn) & attacks::pawn_attacks(them, to)).for_each(|from| {
+                    let m = Move::EnPassant { from, to };
+                    if is_safe(pos, king, m, Bitboard::EMPTY) {
+                        moves.push(m);
+                    }
+                });
+            }
+        }
+        Role::King => {
+            if attacks::king_attacks(king).contains(to)
+                && board.attacks_to(to, them, occupied ^ king).is_empty()
+            {
+                moves.push(Move::Normal {
+                    role,
+                    from: king,
+                    capture: board.role_at(to),
+                    to,
+                    promotion: None,
+                });
+            }
+            return;
+        }
+        Role::Knight => push_candidates(pos, attacks::knight_attacks(to), role, to, moves),
+        Role::Bishop => {
+            push_candidates(pos, attacks::bishop_attacks(to, occupied), role, to, moves);
+        }
+        Role::Rook => push_candidates(pos, attacks::rook_attacks(to, occupied), role, to, moves),
+        Role::Queen => {
+            push_candidates(pos, attacks::queen_attacks(to, occupied), role, to, moves);
+        }
+    }
+
+    // The king must not be attacked after the move. En passant was already
+    // checked above.
+    moves.retain(|m| match *m {
+        Move::Normal { from, .. } => board
+            .attacks_to(king, them, (occupied ^ from) | to)
+            .without(to)
+            .is_empty(),
+        _ => true,
+    });
+}
+
+#[inline(always)]
+fn push_candidates<P: Position>(
+    pos: &P,
+    from: Bitboard,
+    role: Role,
+    to: Square,
+    moves: &mut MoveList,
+) {
+    (from & pos.our(role)).for_each(|from| {
+        moves.push(Move::Normal {
+            role,
+            from,
+            capture: pos.board().role_at(to),
+            to,
+            promotion: None,
+        });
+    });
 }
 
 fn gen_non_king_pinned<P: Position>(
