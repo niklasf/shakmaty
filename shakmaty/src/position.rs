@@ -1210,7 +1210,7 @@ impl Position for Chess {
                 .board()
                 .king_of(self.turn())
                 .expect("king in standard chess");
-            gen_legal(self, &self.castles, self.ep_square, king, moves);
+            gen_legal(self, king, moves);
         })
     }
 
@@ -2827,7 +2827,7 @@ pub(crate) mod variant {
                     .board()
                     .king_of(self.turn())
                     .expect("king in racingkings");
-                gen_legal(self, &self.castles, None, king, moves);
+                gen_legal(self, king, moves);
 
                 // Do not allow giving check.
                 let their_king = self
@@ -3114,7 +3114,7 @@ pub(crate) mod variant {
         fn legal_moves(&self) -> MoveList {
             build_move_list((), move |(), moves| {
                 if let Some(king) = self.board().king_of(self.turn()) {
-                    gen_legal(self, &self.castles, self.ep_square, king, moves);
+                    gen_legal(self, king, moves);
                 } else {
                     // The horde has no king that could be in danger.
                     gen_en_passant(self.board(), self.turn(), self.ep_square, moves);
@@ -3735,19 +3735,14 @@ const fn is_standard_material(board: &Board, color: Color) -> bool {
     board.pawns().intersect_const(our).count() + promoted_pieces <= 8
 }
 
-fn gen_legal<P: Position>(
-    pos: &P,
-    castles: &Castles,
-    ep_square: Option<EnPassant>,
-    king: Square,
-    moves: &mut MoveList,
-) {
+fn gen_legal<P: Position>(pos: &P, king: Square, moves: &mut MoveList) {
+    let castles = pos.castles();
     let us = pos.us();
     let occupied = pos.board().occupied();
     let pinned = pinned(pos, king);
     let checkers = pos.checkers();
 
-    if let Some(EnPassant(to)) = ep_square {
+    if let Some(to) = pos.maybe_ep_square() {
         (pos.our(Role::Pawn) & attacks::pawn_attacks(!pos.turn(), to)).for_each(|from| {
             let m = Move::EnPassant { from, to };
             if is_safe(pos, king, m, pinned) {
@@ -3806,27 +3801,15 @@ fn gen_non_king_pinned<P: Position>(
 
     let pawns = pos.our(Role::Pawn);
     let unpinned = !pinned;
-    let west = pos
-        .turn()
-        .fold_wb(Direction::NorthWest, Direction::SouthWest);
-    let east = pos
-        .turn()
-        .fold_wb(Direction::NorthEast, Direction::SouthEast);
-    let mut west_capturers = pawns & unpinned;
-    let mut east_capturers = pawns & unpinned;
-    let mut pushers = pawns & unpinned;
+    gen_pawn_moves_from(pos, pawns & unpinned, target, moves);
     (pawns & pinned).for_each(|from| {
-        let line = attacks::ray(king, from);
-        let from = Bitboard::from(from);
-        if (west.translate(from) & line).any() {
-            west_capturers |= from;
-        } else if (east.translate(from) & line).any() {
-            east_capturers |= from;
-        } else if (from.shift(pos.turn().fold_wb(8, -8)) & line).any() {
-            pushers |= from;
-        }
+        gen_pawn_moves_from(
+            pos,
+            Bitboard::from(from),
+            target & attacks::ray(king, from),
+            moves,
+        );
     });
-    gen_pawn_moves_from(pos, west_capturers, east_capturers, pushers, target, moves);
 
     KnightTag::gen_moves_from(pos, pos.our(Role::Knight) & unpinned, target, moves);
 
@@ -4061,16 +4044,13 @@ impl Slider for QueenTag {
 }
 
 fn gen_pawn_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
-    let pawns = pos.our(Role::Pawn);
-    gen_pawn_moves_from(pos, pawns, pawns, pawns, target, moves);
+    gen_pawn_moves_from(pos, pos.our(Role::Pawn), target, moves);
 }
 
 #[inline(always)]
 fn gen_pawn_moves_from<P: Position>(
     pos: &P,
-    west_capturers: Bitboard,
-    east_capturers: Bitboard,
-    pushers: Bitboard,
+    pawns: Bitboard,
     target: Bitboard,
     moves: &mut MoveList,
 ) {
@@ -4109,7 +4089,7 @@ fn gen_pawn_moves_from<P: Position>(
     }
     gen_pawn_captures(
         pos,
-        west_capturers,
+        pawns,
         pos.turn()
             .fold_wb(Direction::NorthWest, Direction::SouthWest),
         target,
@@ -4117,7 +4097,7 @@ fn gen_pawn_moves_from<P: Position>(
     );
     gen_pawn_captures(
         pos,
-        east_capturers,
+        pawns,
         pos.turn()
             .fold_wb(Direction::NorthEast, Direction::SouthEast),
         target,
@@ -4125,7 +4105,7 @@ fn gen_pawn_moves_from<P: Position>(
     );
 
     // Generate single-step advances.
-    let single_moves = pushers.shift(pos.turn().fold_wb(8, -8)) & !pos.board().occupied();
+    let single_moves = pawns.shift(pos.turn().fold_wb(8, -8)) & !pos.board().occupied();
 
     (single_moves & target & !Bitboard::BACKRANKS).for_each(|to| {
         // Safety: See above.
