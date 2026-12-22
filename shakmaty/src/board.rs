@@ -388,6 +388,11 @@ impl Board {
     }
 
     #[inline]
+    pub(crate) fn role_at_or_king(&self, sq: Square) -> Role {
+        self.by_role.find_or_king(|r| r.contains(sq))
+    }
+
+    #[inline]
     pub fn piece_at(&self, sq: Square) -> Option<Piece> {
         self.color_at(sq)
             .map(|color| self.by_role.find_or_king(|r| r.contains(sq)).of(color))

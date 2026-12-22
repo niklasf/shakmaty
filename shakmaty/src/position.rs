@@ -3859,16 +3859,37 @@ fn gen_non_king_pinned<P: Position>(
     QueenTag::gen_moves_pinned(pos, king, pinned, target, moves);
 }
 
-fn push_king_moves<P: Position>(pos: &P, king: Square, to: Bitboard, moves: &mut MoveList) {
-    to.for_each(|to| {
+#[inline(always)]
+fn push_normal_moves<P: Position>(
+    pos: &P,
+    role: Role,
+    from: Square,
+    to: Bitboard,
+    moves: &mut MoveList,
+) {
+    let occupied = pos.board().occupied();
+    (to & !occupied).for_each(|to| {
         moves.push(Move::Normal {
-            role: Role::King,
-            from: king,
-            capture: pos.board().role_at(to),
+            role,
+            from,
+            capture: None,
             to,
             promotion: None,
         });
     });
+    (to & occupied).for_each(|to| {
+        moves.push(Move::Normal {
+            role,
+            from,
+            capture: Some(pos.board().role_at_or_king(to)),
+            to,
+            promotion: None,
+        });
+    });
+}
+
+fn push_king_moves<P: Position>(pos: &P, king: Square, to: Bitboard, moves: &mut MoveList) {
+    push_normal_moves(pos, Role::King, king, to, moves);
 }
 
 fn attacked(board: &Board, attacker: Color, occupied: Bitboard) -> Bitboard {
@@ -3985,15 +4006,7 @@ trait Stepper {
         moves: &mut MoveList,
     ) {
         from.for_each(|from| {
-            (Self::attacks(from) & target).for_each(|to| {
-                moves.push(Move::Normal {
-                    role: Self::ROLE,
-                    from,
-                    capture: pos.board().role_at(to),
-                    to,
-                    promotion: None,
-                });
-            });
+            push_normal_moves(pos, Self::ROLE, from, Self::attacks(from) & target, moves);
         });
     }
 }
@@ -4005,15 +4018,13 @@ trait Slider {
 
     fn gen_moves<P: Position>(pos: &P, target: Bitboard, moves: &mut MoveList) {
         pos.our(Self::ROLE).for_each(|from| {
-            (Self::attacks(from, pos.board().occupied()) & target).for_each(|to| {
-                moves.push(Move::Normal {
-                    role: Self::ROLE,
-                    from,
-                    capture: pos.board().role_at(to),
-                    to,
-                    promotion: None,
-                });
-            });
+            push_normal_moves(
+                pos,
+                Self::ROLE,
+                from,
+                Self::attacks(from, pos.board().occupied()) & target,
+                moves,
+            );
         });
     }
 
@@ -4030,15 +4041,13 @@ trait Slider {
             } else {
                 target
             };
-            (Self::attacks(from, pos.board().occupied()) & target).for_each(|to| {
-                moves.push(Move::Normal {
-                    role: Self::ROLE,
-                    from,
-                    capture: pos.board().role_at(to),
-                    to,
-                    promotion: None,
-                });
-            });
+            push_normal_moves(
+                pos,
+                Self::ROLE,
+                from,
+                Self::attacks(from, pos.board().occupied()) & target,
+                moves,
+            );
         });
     }
 }
@@ -4116,7 +4125,7 @@ fn gen_pawn_moves_from<P: Position>(
             moves.push(Move::Normal {
                 role: Role::Pawn,
                 from,
-                capture: pos.board().role_at(to),
+                capture: Some(pos.board().role_at_or_king(to)),
                 to,
                 promotion: None,
             });
