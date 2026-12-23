@@ -20,12 +20,13 @@ harness = false
 [dependencies]
 memchr = "2.2"
 btoi = "0.5"
-shakmaty = { version = "0.30", path = "../shakmaty" }
+shakmaty = { version = "0.30", path = "../shakmaty", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 crossbeam = "0.8.4"
 zstd = "0.14.0"
 criterion = "0.8.1"
+shakmaty = { path = "../shakmaty", features = ["magics"] }
 
 [lints]
 workspace = true

@@ -1,5 +1,11 @@
 # Changelog for pgn-reader
 
+## Unreleased
+
+- No longer enables the `magics` feature of shakmaty, so that dependents can
+  choose. It is still enabled when also depending on shakmaty with default
+  features.
+
 ## v0.29.2
 
 - Major peformance improvements for `Reader::skip_game()`.

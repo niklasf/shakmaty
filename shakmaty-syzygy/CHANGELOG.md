@@ -1,5 +1,11 @@
 # Changelog for shakmaty-syzygy
 
+## Unreleased
+
+- No longer enables the `magics` feature of shakmaty, so that dependents can
+  choose. It is still enabled when also depending on shakmaty with default
+  features.
+
 ## v0.28.1
 
 - Avoid syscalls when decompressing pairs, improving probe performance
