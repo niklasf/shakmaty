@@ -78,6 +78,10 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
       - run: cargo hack test --all --feature-powerset --depth 2 --group-features std,default --ignore-unknown-features
         name: test
+      - run: cargo test --package shakmaty --all-features
+        name: test x86-64-v3
+        env:
+          RUSTFLAGS: "-Ctarget-cpu=x86-64-v3"
       - run: cargo bench
         name: bench
         if: matrix.os == 'ubuntu-latest'

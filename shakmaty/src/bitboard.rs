@@ -561,18 +561,27 @@ impl Bitboard {
     /// assert_eq!(Bitboard::CORNERS.nth(4), None);
     /// ```
     #[inline]
-    pub const fn nth(self, n: usize) -> Option<Square> {
+    pub fn nth(self, n: usize) -> Option<Square> {
         let Bitboard(mask) = self;
-        match cfg_select! {
+
+        #[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "bmi2"))]
+        if has_fast_pdep() {
+            return if n < 64 {
+                // SAFETY: The bmi2 target feature is enabled at compile time.
+                Bitboard(unsafe { core::arch::x86_64::_pdep_u64(1 << n, mask) }).first()
+            } else {
+                None
+            };
+        }
+
+        cfg_select! {
             any(
                 all(target_arch = "x86_64", target_feature = "popcnt"),
                 all(target_arch = "riscv64", target_feature = "zbb"),
             ) => nth_popcount(mask, n),
             _ => nth_broadword(mask, n),
-        } {
-            Some(sq) => Some(Square::new(sq)),
-            None => None,
         }
+        .map(Square::new)
     }
 
     /// An iterator over the subsets of this bitboard.
@@ -1271,6 +1280,33 @@ impl<Config> bincode::Decode<Config> for Bitboard {
 
 #[cfg(feature = "bincode")]
 bincode::impl_borrow_decode!(Bitboard);
+
+/// Before Zen 3, AMD (and Hygon) CPUs with BMI2 implement `pdep` in microcode,
+/// which is much slower than the fallback.
+#[cfg(all(feature = "std", target_arch = "x86_64", target_feature = "bmi2"))]
+#[inline]
+fn has_fast_pdep() -> bool {
+    use core::arch::x86_64::__cpuid;
+
+    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+    *FAST.get_or_init(|| {
+        let vendor = __cpuid(0);
+        let mut name = [0; 12];
+        name[..4].copy_from_slice(&vendor.ebx.to_le_bytes());
+        name[4..8].copy_from_slice(&vendor.edx.to_le_bytes());
+        name[8..].copy_from_slice(&vendor.ecx.to_le_bytes());
+
+        let info = __cpuid(1).eax;
+        let family = ((info >> 8) & 0xf) + ((info >> 20) & 0xff);
+
+        match &name {
+            b"AuthenticAMD" => family >= 0x19,
+            b"HygonGenuine" => false,
+            _ => true,
+        }
+    })
+}
 
 #[inline]
 #[allow(dead_code)] // Depending on target

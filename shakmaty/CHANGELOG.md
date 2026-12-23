@@ -6,6 +6,8 @@ Breaking changes:
 
 - `PackedSetup` changes the encoding of remaining checks in Three-check to
   actually match Lichess. Existing data needs unpacking with 0.30.x.
+- `Bitboard::nth()` is no longer `const`, in order to use `pdep` where it is
+  compiled in (`std` and target feature `bmi2`) and fast.
 
 New features:
 
