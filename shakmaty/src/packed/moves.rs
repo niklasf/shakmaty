@@ -54,19 +54,24 @@ use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 ///    Crazyhouse, there is one more possible value for drops.
 /// 2. The index of the target square among the pseudo-legal targets of the
 ///    piece. Castling moves target the rook.
-/// 3. Only for promotions: The [`Role`], minus 1, out of 6.
+/// 3. Only for promotions: The [`Role`] minus 1, out of 6.
 ///
-/// Drops are instead followed by the [`Role`], minus 1, out of 6, and the target
+/// Drops are instead followed by the [`Role`] minus 1, out of 6, and the target
 /// square, out of 64. Moves that would otherwise not require any bits are
 /// encoded as a single 0 bit.
 ///
-/// Squares are ordered from A1, B1, ..., to H8. Pseudo-legal targets ignore
-/// checks. For kings on the backrank they include all rooks with castling
-/// rights, even if castling is not currently possible.
+/// Squares are ordered in the usual order from A1, B1, ..., to H8.
+/// Pseudo-legal targets ignore checks. For kings on the backrank they include
+/// all rooks with castling rights, even if castling is not currently possible.
 ///
-/// All bits are concatenated, filling bytes and writing numbers starting from
-/// the least significant bit. A final 1 bit marks the end, and the last byte is
-/// padded with 0 bits.
+/// The bits of all numbers are concatenated, each number starting with its least
+/// significant bit. The resulting bits fill each byte from the least
+/// significant to the most significant bit. A final 1 bit marks the end, and
+/// the last byte is padded with 0 bits.
+///
+/// For example, 1. e4 in the starting position is the piece index 12 out of 16
+/// (4 bits: 0, 0, 1, 1), followed by the target index 1 out of 2 (1 bit: 1) and
+/// the end marker (1), giving the single byte `0b0011_1100`.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PackedMoves {
@@ -489,6 +494,11 @@ mod tests {
     #[test]
     fn test_empty() {
         assert_sans(&Chess::default(), "", &[1]);
+    }
+
+    #[test]
+    fn test_bit_order() {
+        assert_sans(&Chess::default(), "e4", &[0b0011_1100]);
     }
 
     #[test]
