@@ -312,91 +312,87 @@ mod magics {
 mod hyperbola_quintessence {
     use super::*;
 
-    struct Prepared {
-        non_rank_range: u64,
-        other_range: u64,
+    #[derive(Copy, Clone)]
+    struct Masks {
+        diagonal: u64,
+        anti_diagonal: u64,
+        file: u64,
+        square: u64,
     }
 
-    impl Prepared {
-        const fn empty() -> Prepared {
-            Prepared {
-                non_rank_range: 0,
-                other_range: 0,
-            }
-        }
-
-        const fn new_bishop(sq: i32) -> Prepared {
-            Prepared {
-                non_rank_range: sliding_attacks(sq, 0, &[-9, 9]),
-                other_range: sliding_attacks(sq, 0, &[-7, 7]),
-            }
-        }
-
-        const fn new_rook(sq: i32) -> Prepared {
-            Prepared {
-                non_rank_range: sliding_attacks(sq, 0, &[-8, 8]),
-                other_range: sliding_attacks(sq, 0, &[-1, 1]),
-            }
-        }
-    }
-
-    static PREPARED_BISHOP: [Prepared; 64] = {
-        let mut table = [const { Prepared::empty() }; 64];
+    static MASKS: [Masks; 64] = {
+        let mut table = [Masks {
+            diagonal: 0,
+            anti_diagonal: 0,
+            file: 0,
+            square: 0,
+        }; 64];
         let mut sq = 0;
         while sq < 64 {
-            table[sq] = Prepared::new_bishop(sq as i32);
+            table[sq as usize] = Masks {
+                diagonal: sliding_attacks(sq, 0, &[-9, 9]),
+                anti_diagonal: sliding_attacks(sq, 0, &[-7, 7]),
+                file: sliding_attacks(sq, 0, &[-8, 8]),
+                square: 1 << sq,
+            };
             sq += 1;
         }
         table
     };
 
-    static PREPARED_ROOK: [Prepared; 64] = {
-        let mut table = [const { Prepared::empty() }; 64];
-        let mut sq = 0;
-        while sq < 64 {
-            table[sq] = Prepared::new_rook(sq as i32);
-            sq += 1;
+    // Attacks on the first rank, by the occupancy of the 6 inner squares
+    // (pieces on the edges do not block anything) and file.
+    static RANK_ATTACKS: [[u8; 8]; 64] = {
+        let mut table = [[0; 8]; 64];
+        let mut inner = 0;
+        while inner < 64 {
+            let mut file = 0;
+            while file < 8 {
+                table[inner][file] =
+                    sliding_attacks(file as i32, (inner as u64) << 1, &[-1, 1]) as u8;
+                file += 1;
+            }
+            inner += 1;
         }
         table
     };
 
     #[inline]
-    const fn non_rank_hyperbola(sq: Square, occupied: Bitboard, range: u64) -> Bitboard {
-        // Equivalent to general_hyperbola() if range has at most one
-        // square per rank. Faster on x86 where no bit reversal instruction
-        // is available.
+    const fn hyperbola(masks: &Masks, occupied: Bitboard, range: u64) -> Bitboard {
+        // Reversing bytes instead of bits is sufficient, because range has at
+        // most one square per rank.
         let o = occupied.0 & range;
-        let fwd = o.wrapping_sub(1u64 << sq.to_u32());
-        let rev = o.swap_bytes().wrapping_sub(1u64 << (sq.to_u32() ^ 0x38));
-        Bitboard((fwd ^ rev.swap_bytes()) & range)
+        let fwd = o.wrapping_sub(masks.square);
+        let rev = o
+            .swap_bytes()
+            .wrapping_sub(masks.square.swap_bytes())
+            .swap_bytes();
+        Bitboard((fwd ^ rev) & range)
     }
 
     #[inline]
-    const fn general_hyperbola(sq: Square, occupied: Bitboard, range: u64) -> Bitboard {
-        let o = occupied.0 & range;
-        let fwd = o.wrapping_sub(1u64 << sq.to_u32());
-        let rev = o.reverse_bits().wrapping_sub(1u64 << (63 - sq.to_u32()));
-        Bitboard((fwd ^ rev.reverse_bits()) & range)
+    const fn rank_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
+        let shift = sq.to_u32() & 56;
+        let inner = (occupied.0 >> (shift + 1)) & 0x3f;
+        Bitboard((RANK_ATTACKS[inner as usize][sq.to_usize() & 7] as u64) << shift)
     }
 
     /// Looks up attacks for a bishop on `sq` with `occupied` squares.
+    #[inline]
     pub const fn bishop_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-        let p = &PREPARED_BISHOP[sq.to_usize()];
-        non_rank_hyperbola(sq, occupied, p.non_rank_range).with_const(non_rank_hyperbola(
-            sq,
+        let masks = &MASKS[sq.to_usize()];
+        hyperbola(masks, occupied, masks.diagonal).with_const(hyperbola(
+            masks,
             occupied,
-            p.other_range,
+            masks.anti_diagonal,
         ))
     }
 
     /// Looks up attacks for a rook on `sq` with `occupied` squares.
+    #[inline]
     pub const fn rook_attacks(sq: Square, occupied: Bitboard) -> Bitboard {
-        let p = &PREPARED_ROOK[sq.to_usize()];
-        non_rank_hyperbola(sq, occupied, p.non_rank_range).with_const(general_hyperbola(
-            sq,
-            occupied,
-            p.other_range,
-        ))
+        let masks = &MASKS[sq.to_usize()];
+        hyperbola(masks, occupied, masks.file).with_const(rank_attacks(sq, occupied))
     }
 }
 

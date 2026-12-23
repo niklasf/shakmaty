@@ -14,6 +14,11 @@ New features:
 - Add `packed::{PackedMoves,PackedMovesEncoder,PackedMovesDecoder}`, a compact
   encoding for sequences of legal moves.
 
+Performance improvements:
+
+- Optimize sliding attacks without the `magics` feature (~1.15x for perft on
+  x86).
+
 ## v0.30.3
 
 New features:
