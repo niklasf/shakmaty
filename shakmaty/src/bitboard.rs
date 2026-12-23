@@ -1532,6 +1532,7 @@ mod tests {
 
     #[test]
     #[cfg_attr(miri, ignore)]
+    #[allow(clippy::iter_nth)] // Comparing iterators
     fn test_nth_model() {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         for i in 0..10_000 {
