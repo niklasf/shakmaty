@@ -92,6 +92,8 @@ jobs:
       - run: cargo fuzz run fen_from_setup -- -max_total_time=10s
       - run: cargo fuzz run incremental_zobrist -- -max_total_time=60s
       - run: cargo fuzz run legals_are_legal -- -max_total_time=60s
+      - run: cargo fuzz run packed_moves_from_bytes -- -max_total_time=30s
+      - run: cargo fuzz run packed_moves_roundtrip -- -max_total_time=30s
       - run: cargo fuzz run packed_setup_from_bytes -- -max_total_time=30s
       - run: cargo fuzz run packed_setup_from_setup -- -max_total_time=30s
       - run: cargo fuzz run pgn -- -max_total_time=60s

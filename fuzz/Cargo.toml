@@ -51,6 +51,18 @@ test = false
 bench = false
 
 [[bin]]
+name = "packed_moves_from_bytes"
+path = "fuzz_targets/packed_moves_from_bytes.rs"
+test = false
+bench = false
+
+[[bin]]
+name = "packed_moves_roundtrip"
+path = "fuzz_targets/packed_moves_roundtrip.rs"
+test = false
+bench = false
+
+[[bin]]
 name = "packed_setup_from_bytes"
 path = "fuzz_targets/packed_setup_from_bytes.rs"
 test = false

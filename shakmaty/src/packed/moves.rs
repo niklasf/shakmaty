@@ -1,0 +1,555 @@
+#[cfg(feature = "alloc")]
+use alloc::vec::Vec;
+use core::{error, fmt};
+
+use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
+
+/// A compactly encoded sequence of legal moves, usually about 6 bits per
+/// move.
+///
+/// The starting position is not included, and is required for decoding.
+///
+/// # Packing
+///
+/// ```
+/// use shakmaty::{Chess, Position, packed::PackedMoves, san::San};
+///
+/// let mut pos = Chess::default();
+/// let mut encoder = PackedMoves::encoder();
+/// for san in ["e4", "e5", "Nf3"] {
+///     let m = san.parse::<San>()?.to_move(&pos)?;
+///     encoder.encode_next(&pos, m);
+///     pos.play_unchecked(m);
+/// }
+/// let packed = encoder.finish();
+/// assert_eq!(packed.as_bytes().len(), 3);
+/// # Ok::<_, Box<dyn core::error::Error>>(())
+/// ```
+///
+/// # Unpacking
+///
+/// ```
+/// # use shakmaty::{Square, Role, Move};
+/// use shakmaty::{Chess, Position, packed::PackedMovesDecoder};
+///
+/// # let mut start = Chess::default();
+/// # let m = Move::Normal { role: Role::Pawn, from: Square::E2, to: Square::E4, capture: None, promotion: None };
+/// # let packed = shakmaty::packed::PackedMoves::encode(&mut start, [m]);
+/// # let bytes = packed.as_bytes();
+/// let mut pos = Chess::default();
+/// let mut decoder = PackedMovesDecoder::new(bytes)?;
+/// while let Some(m) = decoder.decode_next(&pos)? {
+///     pos.play_unchecked(m); // Use Position::play() for untrusted bytes
+/// }
+/// # assert_eq!(pos, start);
+/// # Ok::<_, shakmaty::packed::UnpackMovesError>(())
+/// ```
+///
+/// # Encoding
+///
+/// Each move is encoded as a sequence of numbers, using the minimum number of
+/// bits for the given number of possible values (so none if there is only one):
+///
+/// 1. The index of the moving piece among the pieces of the side to move. In
+///    Crazyhouse, there is one more possible value for drops.
+/// 2. The index of the target square among the pseudo-legal targets of the
+///    piece. Castling moves target the rook.
+/// 3. Only for promotions: The [`Role`], minus 1, out of 6.
+///
+/// Drops are instead followed by the [`Role`], minus 1, out of 6, and the target
+/// square, out of 64. Moves that would otherwise not require any bits are
+/// encoded as a single 0 bit.
+///
+/// Squares are ordered from A1, B1, ..., to H8. Pseudo-legal targets ignore
+/// checks. For kings on the backrank they include all rooks with castling
+/// rights, even if castling is not currently possible.
+///
+/// All bits are concatenated, filling bytes and writing numbers starting from
+/// the least significant bit. A final 1 bit marks the end, and the last byte is
+/// padded with 0 bits.
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PackedMoves {
+    inner: Vec<u8>,
+}
+
+#[cfg(feature = "alloc")]
+impl PackedMoves {
+    /// Start encoding a sequence of moves.
+    pub fn encoder() -> PackedMovesEncoder {
+        PackedMovesEncoder::default()
+    }
+
+    /// Start encoding a sequence of moves, with preallocated space for a
+    /// typical game with the given number of moves.
+    pub fn encoder_with_capacity(plies: usize) -> PackedMovesEncoder {
+        PackedMovesEncoder {
+            writer: BitWriter {
+                buf: Vec::with_capacity(plies + 1),
+                ..BitWriter::default()
+            },
+        }
+    }
+
+    /// Compactly pack the given moves, also playing them on the given position.
+    ///
+    /// # Panics
+    ///
+    /// It is the callers responsibility to ensure that the moves are legal.
+    /// See [`Position::play_unchecked()`].
+    pub fn encode<P: Position>(pos: &mut P, moves: impl IntoIterator<Item = Move>) -> PackedMoves {
+        let moves = moves.into_iter();
+        let mut encoder = PackedMoves::encoder_with_capacity(moves.size_hint().0);
+        for m in moves {
+            encoder.encode_next(pos, m);
+            pos.play_unchecked(m);
+        }
+        encoder.finish()
+    }
+
+    /// Start decoding the sequence of moves.
+    pub fn decode(&self) -> PackedMovesDecoder<'_> {
+        PackedMovesDecoder::new(&self.inner).expect("terminated")
+    }
+
+    /// Wrap a given byte representation.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the end marker is missing. Success does not guarantee that the
+    /// moves can later be decoded, let alone that they are legal.
+    pub fn try_from_bytes(bytes: Vec<u8>) -> Result<PackedMoves, UnpackMovesError> {
+        PackedMovesDecoder::new(&bytes)?;
+        Ok(PackedMoves { inner: bytes })
+    }
+
+    /// Get the packed byte representation.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.inner
+    }
+
+    /// Unwrap the packed byte representation.
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.inner
+    }
+}
+
+/// Incrementally encodes [`PackedMoves`].
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Default)]
+pub struct PackedMovesEncoder {
+    writer: BitWriter,
+}
+
+#[cfg(feature = "alloc")]
+impl PackedMovesEncoder {
+    /// Append a move, to be played in the given position.
+    ///
+    /// It is the callers responsibility to ensure that the move is legal.
+    /// Otherwise the encoding of the entire sequence is unspecified.
+    #[inline]
+    pub fn encode_next<P: Position>(&mut self, pos: &P, m: Move) {
+        encode_move(&mut self.writer, pos, m);
+    }
+
+    pub fn finish(self) -> PackedMoves {
+        PackedMoves {
+            inner: self.writer.finish(),
+        }
+    }
+}
+
+/// Incrementally decodes [`PackedMoves`].
+#[derive(Debug, Clone)]
+pub struct PackedMovesDecoder<'a> {
+    reader: BitReader<'a>,
+}
+
+impl<'a> PackedMovesDecoder<'a> {
+    /// Start decoding the given byte representation.
+    ///
+    /// # Errors
+    ///
+    /// Errors if the end marker is missing.
+    pub fn new(bytes: &'a [u8]) -> Result<PackedMovesDecoder<'a>, UnpackMovesError> {
+        let reader = BitReader::new(bytes).ok_or(UnpackMovesError { _priv: () })?;
+        Ok(PackedMovesDecoder { reader })
+    }
+
+    /// Decode the next move, to be played in the given position, or `None` at
+    /// the end.
+    ///
+    /// If the encoding is not trusted, or the position could be a different one,
+    /// then the move is not guaranteed to be legal.
+    ///
+    /// # Errors
+    ///
+    /// Invalid encoding for the given position.
+    #[inline]
+    pub fn decode_next<P: Position>(&mut self, pos: &P) -> Result<Option<Move>, UnpackMovesError> {
+        if self.reader.pos >= self.reader.len {
+            return Ok(None);
+        }
+        decode_move(&mut self.reader, pos)
+            .filter(|_| self.reader.pos <= self.reader.len)
+            .map(Some)
+            .ok_or(UnpackMovesError { _priv: () })
+    }
+}
+
+/// Error when unpacking an invalid encoding of moves.
+#[derive(Debug, Clone)]
+pub struct UnpackMovesError {
+    _priv: (),
+}
+
+impl fmt::Display for UnpackMovesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("invalid packed moves encoding")
+    }
+}
+
+impl error::Error for UnpackMovesError {}
+
+#[inline]
+fn bits_for(slots: usize) -> u32 {
+    usize::BITS - slots.saturating_sub(1).leading_zeros()
+}
+
+#[inline]
+fn piece_slots<P: Position>(pos: &P) -> usize {
+    pos.us().count() + usize::from(pos.pockets().is_some())
+}
+
+#[inline]
+fn pseudo_legal_targets<P: Position>(pos: &P, role: Role, from: Square) -> Bitboard {
+    match role {
+        Role::Pawn => {
+            let forward = pos.turn().fold_wb(8, -8);
+            let one_step = Bitboard::from_square(from).shift(forward) & !pos.board().occupied();
+            let two_step = one_step.shift(forward)
+                & !pos.board().occupied()
+                & pos.turn().fold_wb(Bitboard::SOUTH, Bitboard::NORTH);
+            let ep = pos
+                .maybe_ep_square()
+                .map_or(Bitboard::EMPTY, Bitboard::from_square);
+            let captures = attacks::pawn_attacks(pos.turn(), from) & (pos.them() | ep);
+            one_step | two_step | captures
+        }
+        Role::King => {
+            let mut targets = attacks::king_attacks(from) & !pos.us();
+            if from.rank() == pos.turn().backrank() {
+                targets.add(pos.castles().castling_rights() & pos.turn().backrank());
+            }
+            targets
+        }
+        _ => attacks::attacks(from, role.of(pos.turn()), pos.board().occupied()) & !pos.us(),
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[inline]
+fn role_index(role: Role) -> u64 {
+    u64::from(role) - 1
+}
+
+#[cfg(feature = "alloc")]
+#[inline]
+fn square_index(sq: Square, mask: Bitboard) -> u64 {
+    (mask & Bitboard((1 << u32::from(sq)) - 1)).count() as u64
+}
+
+#[cfg(feature = "alloc")]
+fn encode_move<P: Position>(writer: &mut BitWriter, pos: &P, m: Move) {
+    let piece_bits = bits_for(piece_slots(pos));
+    if let Some(from) = m.from() {
+        let targets = pseudo_legal_targets(pos, m.role(), from);
+        let target_bits = bits_for(targets.count());
+        writer.write(square_index(from, pos.us()), piece_bits);
+        writer.write(square_index(m.to(), targets), target_bits);
+        if let Some(promotion) = m.promotion() {
+            writer.write(role_index(promotion), bits_for(6));
+        } else if piece_bits == 0 && target_bits == 0 {
+            writer.write(0, 1); // Force at least one bit per move
+        }
+    } else {
+        writer.write(pos.us().count() as u64, piece_bits);
+        writer.write(role_index(m.role()), bits_for(6));
+        writer.write(u64::from(m.to()), bits_for(64));
+    }
+}
+
+#[inline]
+fn decode_move<P: Position>(reader: &mut BitReader<'_>, pos: &P) -> Option<Move> {
+    let piece_bits = bits_for(piece_slots(pos));
+    let piece_index = reader.read(piece_bits) as usize;
+
+    let Some(from) = pos.us().nth(piece_index) else {
+        return if piece_index < piece_slots(pos) {
+            Some(Move::Put {
+                role: read_role(reader)?,
+                to: Square::new(reader.read(bits_for(64)) as u32),
+            })
+        } else {
+            None
+        };
+    };
+
+    let role = pos.board().role_at(from)?;
+    let targets = pseudo_legal_targets(pos, role, from);
+    let target_bits = bits_for(targets.count());
+    let to = targets.nth(reader.read(target_bits) as usize)?;
+
+    // Deliberately fused with &, to make a single rarely taken branch.
+    let promotion = if (role == Role::Pawn) & (to.rank() == pos.turn().relative_rank(Rank::Eighth))
+    {
+        Some(read_role(reader)?)
+    } else {
+        if piece_bits == 0 && target_bits == 0 && reader.read(1) != 0 {
+            return None;
+        }
+        None
+    };
+
+    let castle = (role == Role::King) & pos.us().contains(to);
+    let en_passant =
+        (role == Role::Pawn) & (from.file() != to.file()) & !pos.board().occupied().contains(to);
+    Some(if castle {
+        Move::Castle {
+            king: from,
+            rook: to,
+        }
+    } else if en_passant {
+        Move::EnPassant { from, to }
+    } else {
+        Move::Normal {
+            role,
+            from,
+            capture: pos.board().role_at(to),
+            to,
+            promotion,
+        }
+    })
+}
+
+#[inline]
+fn read_role(reader: &mut BitReader<'_>) -> Option<Role> {
+    Role::try_from(reader.read(bits_for(6)) + 1).ok()
+}
+
+#[cfg(feature = "alloc")]
+#[derive(Debug, Clone, Default)]
+struct BitWriter {
+    buf: Vec<u8>,
+    /// Bits not yet written to the buffer, fewer than 8 between writes.
+    acc: u64,
+    len: u32,
+}
+
+#[cfg(feature = "alloc")]
+impl BitWriter {
+    #[inline]
+    fn write(&mut self, value: u64, bits: u32) {
+        debug_assert!(bits <= 56);
+        self.acc |= value << self.len;
+        self.len += bits;
+        while self.len >= 8 {
+            self.buf.push(self.acc as u8);
+            self.acc >>= 8;
+            self.len -= 8;
+        }
+    }
+
+    fn finish(mut self) -> Vec<u8> {
+        self.write(1, 1);
+        if self.len > 0 {
+            self.buf.push(self.acc as u8);
+        }
+        self.buf
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BitReader<'a> {
+    bytes: &'a [u8],
+    /// Position in bits.
+    pos: usize,
+    /// Number of bits before the end marker.
+    len: usize,
+    /// Last (up to) 8 bytes, zero padded, so that every read is a fixed size
+    /// load.
+    tail: u64,
+    tail_start: usize,
+}
+
+impl<'a> BitReader<'a> {
+    fn new(bytes: &'a [u8]) -> Option<BitReader<'a>> {
+        let last = *bytes.last().filter(|b| **b != 0)?;
+        Some(BitReader {
+            bytes,
+            pos: 0,
+            len: bytes.len() * 8 - last.leading_zeros() as usize - 1,
+            tail: match bytes.last_chunk() {
+                Some(chunk) => u64::from_le_bytes(*chunk),
+                None => bytes
+                    .iter()
+                    .rev()
+                    .fold(0, |acc, b| (acc << 8) | u64::from(*b)),
+            },
+            tail_start: bytes.len().saturating_sub(8),
+        })
+    }
+
+    /// Reads up to 56 bits. Unspecified, but does not panic, when reading past
+    /// the end.
+    #[inline]
+    fn read(&mut self, bits: u32) -> u64 {
+        debug_assert!(bits <= 56);
+        let start = self.pos / 8;
+        let word = if start < self.tail_start {
+            u64::from_le_bytes(*self.bytes[start..].first_chunk().expect("before tail"))
+        } else {
+            self.tail.wrapping_shr(8 * (start - self.tail_start) as u32)
+        };
+        let value = (word >> (self.pos % 8)) & ((1 << bits) - 1);
+        self.pos += bits as usize;
+        value
+    }
+}
+
+#[cfg(all(test, feature = "alloc"))]
+mod tests {
+    use super::*;
+    use crate::{CastlingMode, Chess, fen::Fen, san::San};
+
+    fn assert_roundtrip<P: Position + Clone>(start: &P, moves: &[Move]) -> PackedMoves {
+        let packed = PackedMoves::encode(&mut start.clone(), moves.iter().copied());
+        let packed = PackedMoves::try_from_bytes(packed.into_bytes()).expect("terminated");
+
+        let mut pos = start.clone();
+        let mut decoder = packed.decode();
+        for &m in moves {
+            assert_eq!(decoder.decode_next(&pos).expect("valid"), Some(m));
+            pos.play_unchecked(m);
+        }
+        assert_eq!(decoder.decode_next(&pos).expect("valid"), None);
+        packed
+    }
+
+    fn assert_sans<P: Position + Clone>(start: &P, sans: &str, expected: &[u8]) {
+        let mut pos = start.clone();
+        let mut moves = Vec::new();
+        for san in sans.split_ascii_whitespace() {
+            let m = san
+                .parse::<San>()
+                .expect("valid san")
+                .to_move(&pos)
+                .expect("legal move");
+            pos.play_unchecked(m);
+            moves.push(m);
+        }
+        assert_eq!(assert_roundtrip(start, &moves).as_bytes(), expected);
+    }
+
+    fn position<P: Position + crate::FromSetup>(fen: &str) -> P {
+        fen.parse::<Fen>()
+            .expect("valid fen")
+            .into_position(CastlingMode::Chess960)
+            .unwrap_or_else(|_| panic!("legal position"))
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_random_games() {
+        use crate::variant::{Variant, VariantPosition};
+
+        let mut seed = 1u64;
+        for variant in Variant::ALL {
+            for _ in 0..20 {
+                let start = VariantPosition::new(variant);
+                let mut pos = start.clone();
+                let mut moves = Vec::new();
+                for _ in 0..200 {
+                    let legals = pos.legal_moves();
+                    if legals.is_empty() {
+                        break;
+                    }
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let m = legals[(seed % legals.len() as u64) as usize];
+                    pos.play_unchecked(m);
+                    moves.push(m);
+                }
+                assert_roundtrip(&start, &moves);
+            }
+        }
+    }
+
+    #[test]
+    fn test_empty() {
+        assert_sans(&Chess::default(), "", &[1]);
+    }
+
+    #[test]
+    fn test_castling() {
+        assert_sans(
+            &Chess::default(),
+            "e4 e5 Nf3 Nc6 Bc4 Nf6 O-O Nxe4 d4 exd4 Re1",
+            &[156, 88, 185, 228, 144, 130, 28, 20],
+        );
+    }
+
+    #[test]
+    fn test_promotion() {
+        assert_sans(
+            &position::<Chess>("8/P7/8/8/8/8/8/k6K w - - 0 1"),
+            "a8=N",
+            &[19],
+        );
+    }
+
+    #[test]
+    fn test_forced_moves() {
+        // shoopi, www.chess.com 6/11/2013, Mate In 8
+        assert_sans(
+            &position::<Chess>("rk1KB3/b1q1QQQR/bnqQ1q2/1Rq1Q1q1/2q1rQ1q/6B1/6QQ/8 w - - 0 1"),
+            "Qxc7+ Qxc7+ Qxc7+ Qxc7+ Qxc7+ Qxc7+ Bxc7+ Kb7+ Bb8+",
+            &[150, 215, 226, 225, 113, 128, 98, 100, 26],
+        );
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_forced_en_passant() {
+        assert_sans(
+            &position::<crate::variant::Antichess>("8/3p4/4p3/4P3/8/8/8/8 b - - 0 1"),
+            "d5 exd6",
+            &[9],
+        );
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_drops() {
+        assert_sans(
+            &crate::variant::Crazyhouse::default(),
+            "e4 d5 exd5 Qxd5 P@e4 Qxe4+ Qe2 P@d3",
+            &[236, 240, 40, 15, 14, 204, 240, 152, 2],
+        );
+    }
+
+    #[test]
+    fn test_invalid() {
+        assert!(PackedMovesDecoder::new(&[]).is_err());
+        assert!(PackedMovesDecoder::new(&[1, 0]).is_err());
+
+        // First piece is the rook on a1, which has no moves
+        let mut decoder = PackedMovesDecoder::new(&[0b1_0000]).expect("terminated");
+        assert!(decoder.decode_next(&Chess::default()).is_err());
+
+        // Ends in the middle of a move
+        let mut decoder = PackedMovesDecoder::new(&[0b1000]).expect("terminated");
+        assert!(decoder.decode_next(&Chess::default()).is_err());
+    }
+}

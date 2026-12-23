@@ -4,7 +4,7 @@ use gungraun::{library_benchmark, library_benchmark_group, main};
 use shakmaty::{
     Bitboard, CastlingMode, Chess, EnPassantMode, Move, Position, Role, Setup, Square,
     fen::Fen,
-    packed::{PackedSetup, PackedUciMove},
+    packed::{PackedMoves, PackedSetup, PackedUciMove},
     perft,
     san::{San, SanPlus},
     uci::UciMove,
@@ -149,6 +149,28 @@ fn bench_packed_uci_roundtrip() {
 }
 
 #[library_benchmark]
+fn bench_packed_moves_roundtrip() {
+    let mut pos = Chess::default();
+    let mut encoder = PackedMoves::encoder();
+    for _ in 0..100 {
+        let legals = pos.legal_moves();
+        let Some(&m) = legals.get(legals.len() / 2) else {
+            break;
+        };
+        encoder.encode_next(black_box(&pos), black_box(m));
+        pos.play_unchecked(m);
+    }
+    let packed = black_box(encoder.finish());
+
+    let mut unpacked_pos = Chess::default();
+    let mut decoder = packed.decode();
+    while let Some(m) = decoder.decode_next(&unpacked_pos).expect("roundtrip") {
+        unpacked_pos.play_unchecked(m);
+    }
+    assert_eq!(unpacked_pos, pos);
+}
+
+#[library_benchmark]
 fn bench_bitboard_nth() -> usize {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut sum = 0;
@@ -176,6 +198,7 @@ library_benchmark_group!(
         bench_fen_roundtrip,
         bench_packed_setup_roundtrip,
         bench_packed_uci_roundtrip,
+        bench_packed_moves_roundtrip,
         bench_bitboard_nth,
 );
 
