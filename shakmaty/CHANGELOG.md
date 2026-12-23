@@ -12,7 +12,8 @@ Breaking changes:
 New features:
 
 - Add `packed::{PackedMoves,PackedMovesEncoder,PackedMovesDecoder}`, a compact
-  encoding for sequences of legal moves.
+  encoding for sequences of legal moves. With optional `serde` and `bincode`
+  support.
 
 Performance improvements:
 

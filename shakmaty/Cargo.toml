@@ -12,7 +12,7 @@ rust-version.workspace = true
 
 [features]
 default = ["std", "magics"]
-alloc = ["serde?/alloc"]
+alloc = ["bincode?/alloc", "serde?/alloc"]
 std = ["alloc", "btoi/std", "nohash-hasher?/std"]
 magics = []
 variant = []

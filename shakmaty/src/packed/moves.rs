@@ -139,6 +139,73 @@ impl PackedMoves {
     }
 }
 
+#[cfg(all(feature = "alloc", feature = "serde"))]
+impl serde::Serialize for PackedMoves {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bytes(self.as_bytes())
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "serde"))]
+impl<'de> serde::Deserialize<'de> for PackedMoves {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct PackedMovesVisitor;
+
+        impl serde::de::Visitor<'_> for PackedMovesVisitor {
+            type Value = PackedMoves;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("packed moves bytes")
+            }
+
+            fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                self.visit_byte_buf(value.to_vec())
+            }
+
+            fn visit_byte_buf<E>(self, value: Vec<u8>) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                PackedMoves::try_from_bytes(value).map_err(serde::de::Error::custom)
+            }
+        }
+
+        deserializer.deserialize_byte_buf(PackedMovesVisitor)
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bincode"))]
+impl bincode::Encode for PackedMoves {
+    fn encode<E: bincode::enc::Encoder>(
+        &self,
+        encoder: &mut E,
+    ) -> Result<(), bincode::error::EncodeError> {
+        self.inner.encode(encoder)
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bincode"))]
+impl<Config> bincode::Decode<Config> for PackedMoves {
+    fn decode<D: bincode::de::Decoder>(
+        decoder: &mut D,
+    ) -> Result<Self, bincode::error::DecodeError> {
+        PackedMoves::try_from_bytes(bincode::Decode::decode(decoder)?)
+            .map_err(|_| bincode::error::DecodeError::Other("invalid PackedMoves"))
+    }
+}
+
+#[cfg(all(feature = "alloc", feature = "bincode"))]
+bincode::impl_borrow_decode!(PackedMoves);
+
 /// Incrementally encodes [`PackedMoves`].
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, Default)]
@@ -164,7 +231,7 @@ impl PackedMovesEncoder {
     }
 }
 
-/// Incrementally decodes [`PackedMoves`].
+/// Incrementally decodes `PackedMoves`.
 #[derive(Debug, Clone)]
 pub struct PackedMovesDecoder<'a> {
     reader: BitReader<'a>,
@@ -561,5 +628,35 @@ mod tests {
         // Ends in the middle of a move
         let mut decoder = PackedMovesDecoder::new(&[0b1000]).expect("terminated");
         assert!(decoder.decode_next(&Chess::default()).is_err());
+    }
+
+    #[cfg(feature = "bincode")]
+    #[test]
+    fn test_bincode() {
+        let config = bincode::config::standard();
+
+        let packed = PackedMoves {
+            inner: [1; 300].to_vec(),
+        };
+        let encoded = bincode::encode_to_vec(&packed, config).unwrap();
+        let (decoded, decoded_bytes): (PackedMoves, usize) =
+            bincode::decode_from_slice(&encoded, config).unwrap();
+        assert_eq!((&packed, encoded.len()), (&decoded, decoded_bytes));
+
+        let encoded = bincode::encode_to_vec([0u8; 3].as_slice(), config).unwrap();
+        assert!(bincode::decode_from_slice::<PackedMoves, _>(&encoded, config).is_err());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn test_deserialize() {
+        use serde::{
+            Deserialize,
+            de::value::{BytesDeserializer, Error},
+        };
+
+        let deserialize = |bytes| PackedMoves::deserialize(BytesDeserializer::<Error>::new(bytes));
+        assert_eq!(deserialize(&[2, 1]).unwrap().as_bytes(), &[2, 1]);
+        assert!(deserialize(&[1, 0]).is_err());
     }
 }
