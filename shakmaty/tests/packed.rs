@@ -1,8 +1,8 @@
 #[cfg(feature = "variant")]
 fn unhex(s: &str) -> Vec<u8> {
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex"))
+    s.as_bytes()
+        .chunks(2)
+        .map(|pair| btoi::btou_radix(pair, 16).expect("hex"))
         .collect()
 }
 
@@ -58,9 +58,8 @@ fn test_packed_setup_reference() {
     }
 }
 
-/// Random games, to ensure that the encoding remains stable. Also used to test
-/// the implementation in python-chess.
-#[cfg(feature = "variant")]
+/// Reference games, to ensure that the encoding remains stable.
+#[cfg(all(feature = "alloc", feature = "variant"))]
 #[test]
 fn test_packed_moves_reference() {
     use serde::Deserialize;
