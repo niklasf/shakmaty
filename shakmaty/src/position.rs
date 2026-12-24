@@ -681,7 +681,6 @@ pub trait Position {
     ///
     /// Must be equivalent to [`Position::is_legal()`] for such moves, which is
     /// always a correct implementation. Unspecified for other moves.
-    #[doc(hidden)]
     fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
         self.is_legal(m)
     }

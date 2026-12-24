@@ -108,7 +108,7 @@ fn test_packed_moves_reference() {
         }
 
         assert_eq!(
-            PackedMoves::encode(&mut start.clone(), moves.iter().copied()).as_bytes(),
+            PackedMoves::encode_and_play(&mut start.clone(), moves.iter().copied()).as_bytes(),
             unhex(&record.packed),
             "line {line}"
         );

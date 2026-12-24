@@ -23,7 +23,7 @@ fuzz_target!(|data: Data| {
         moves.push(m);
     }
 
-    let packed = PackedMoves::encode(&mut data.pos.clone(), moves.iter().copied());
+    let packed = PackedMoves::encode_and_play(&mut data.pos.clone(), moves.iter().copied());
 
     let mut pos = data.pos;
     let mut decoder = packed.decode();

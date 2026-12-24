@@ -43,6 +43,12 @@ use crate::{
 /// #     Ok(())
 /// # }
 /// ```
+///
+/// # Codec
+///
+/// [Lichess's binary FEN](https://lichess.org/@/revoof/blog/adapting-nnue-pytorchs-binary-position-format-for-lichess/cpeeAMeY),
+/// a generalization of [Stockfish's nnue-pytorch](https://github.com/official-stockfish/nnue-pytorch)
+/// position format.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PackedSetup {
     pub(crate) inner: [u8; PackedSetup::MAX_BYTES],

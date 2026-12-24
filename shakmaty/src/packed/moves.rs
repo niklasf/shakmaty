@@ -7,7 +7,13 @@ use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 /// A compactly encoded sequence of legal moves, usually about 6 bits per
 /// move.
 ///
-/// The starting position is not included, and is required for decoding.
+/// Each move is played in a position, which is not included in the encoding
+/// and must be provided out of band. Typically the moves are played
+/// consecutively from a starting position, but this is not required.
+///
+/// Supports [`Position`] implementations where all legal moves are pseudo-legal
+/// according to the usual piece movement rules, or drops in variants with
+/// [pockets](Position::pockets()).
 ///
 /// # Packing
 ///
@@ -34,7 +40,7 @@ use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 ///
 /// # let mut start = Chess::default();
 /// # let m = Move::Normal { role: Role::Pawn, from: Square::E2, to: Square::E4, capture: None, promotion: None };
-/// # let packed = shakmaty::packed::PackedMoves::encode(&mut start, [m]);
+/// # let packed = shakmaty::packed::PackedMoves::encode_and_play(&mut start, [m]);
 /// # let bytes = packed.as_bytes();
 /// let mut pos = Chess::default();
 /// let mut decoder = PackedMovesDecoder::new(bytes)?;
@@ -45,33 +51,9 @@ use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 /// # Ok::<_, shakmaty::packed::UnpackMovesError>(())
 /// ```
 ///
-/// # Encoding
+/// # Codec
 ///
-/// Each move is encoded as a sequence of numbers, using the minimum number of
-/// bits for the given number of possible values (so none if there is only one):
-///
-/// 1. The index of the moving piece among the pieces of the side to move. In
-///    Crazyhouse, there is one more possible value for drops.
-/// 2. The index of the target square among the pseudo-legal targets of the
-///    piece. Castling moves target the rook.
-/// 3. Only for promotions: The [`Role`] minus 1, out of 6.
-///
-/// Drops are instead followed by the [`Role`] minus 1, out of 6, and the target
-/// square, out of 64. Moves that would otherwise not require any bits are
-/// encoded as a single 0 bit.
-///
-/// Squares are ordered in the usual order from A1, B1, ..., to H8.
-/// Pseudo-legal targets ignore checks. For kings on the backrank they include
-/// all rooks with castling rights, even if castling is not currently possible.
-///
-/// The bits of all numbers are concatenated, each number starting with its least
-/// significant bit. The resulting bits fill each byte from the least
-/// significant to the most significant bit. A final 1 bit marks the end, and
-/// the last byte is padded with 0 bits.
-///
-/// For example, 1. e4 in the starting position is the piece index 12 out of 16
-/// (4 bits: 0, 0, 1, 1), followed by the target index 1 out of 2 (1 bit: 1) and
-/// the end marker (1), giving the single byte `0b0011_1100`.
+/// Described at <https://backscattering.de/chess/packed-moves/>.
 #[cfg(feature = "alloc")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PackedMoves {
@@ -85,8 +67,8 @@ impl PackedMoves {
         PackedMovesEncoder::default()
     }
 
-    /// Start encoding a sequence of moves, with preallocated space for a
-    /// typical game with the given number of moves.
+    /// Start encoding a sequence of moves, with preallocated space sufficient
+    /// for most games with the given number of moves.
     pub fn encoder_with_capacity(plies: usize) -> PackedMovesEncoder {
         PackedMovesEncoder {
             writer: BitWriter {
@@ -96,13 +78,17 @@ impl PackedMoves {
         }
     }
 
-    /// Compactly pack the given moves, also playing them on the given position.
+    /// Encode the given moves, also playing them on the given position.
     ///
     /// # Panics
     ///
     /// It is the callers responsibility to ensure that the moves are legal.
-    /// See [`Position::play_unchecked()`].
-    pub fn encode<P: Position>(pos: &mut P, moves: impl IntoIterator<Item = Move>) -> PackedMoves {
+    /// See [`PackedMovesEncoder::encode_next()`] and
+    /// [`Position::play_unchecked()`].
+    pub fn encode_and_play<P: Position>(
+        pos: &mut P,
+        moves: impl IntoIterator<Item = Move>,
+    ) -> PackedMoves {
         let moves = moves.into_iter();
         let mut encoder = PackedMoves::encoder_with_capacity(moves.size_hint().0);
         for m in moves {
@@ -219,6 +205,11 @@ impl PackedMovesEncoder {
     ///
     /// It is the callers responsibility to ensure that the move is legal.
     /// Otherwise the encoding of the entire sequence is unspecified.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the target square is not pseudo-legal for the moving piece.
+    /// Other illegal moves are not necessarily detected.
     #[inline]
     pub fn encode_next<P: Position>(&mut self, pos: &P, m: Move) {
         encode_move(&mut self.writer, pos, m);
@@ -252,8 +243,8 @@ impl<'a> PackedMovesDecoder<'a> {
     /// the end.
     ///
     /// The returned move is legal in the given position. See
-    /// [`PackedMovesDecoder::decode_next_unchecked()`] for a faster alternative,
-    /// if the encoding is trusted.
+    /// [`PackedMovesDecoder::decode_next_unchecked()`] for a
+    /// slightly faster alternative, if the encoding is trusted.
     ///
     /// # Errors
     ///
@@ -361,6 +352,10 @@ fn encode_move<P: Position>(writer: &mut BitWriter, pos: &P, m: Move) {
     let piece_bits = bits_for(piece_slots(pos));
     if let Some(from) = m.from() {
         let targets = pseudo_legal_targets(pos, m.role(), from);
+        assert!(
+            targets.contains(m.to()),
+            "target square of encoded move must be pseudo-legal"
+        );
         let target_bits = bits_for(targets.count());
         writer.write(square_index(from, pos.us()), piece_bits);
         writer.write(square_index(m.to(), targets), target_bits);
@@ -520,7 +515,7 @@ mod tests {
     use crate::{CastlingMode, Chess, fen::Fen, san::San};
 
     fn assert_roundtrip<P: Position + Clone>(start: &P, moves: &[Move]) -> PackedMoves {
-        let packed = PackedMoves::encode(&mut start.clone(), moves.iter().copied());
+        let packed = PackedMoves::encode_and_play(&mut start.clone(), moves.iter().copied());
         let packed = PackedMoves::try_from_bytes(packed.into_bytes()).expect("terminated");
 
         let mut pos = start.clone();
@@ -721,6 +716,21 @@ mod tests {
             &crate::variant::Crazyhouse::default(),
             "e4 d5 exd5 Qxd5 P@e4 Qxe4+ Qe2 P@d3",
             &[236, 240, 40, 15, 14, 204, 240, 152, 2],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "must be pseudo-legal")]
+    fn test_encode_not_pseudo_legal() {
+        PackedMoves::encoder().encode_next(
+            &Chess::default(),
+            Move::Normal {
+                role: Role::Knight,
+                from: Square::B1,
+                capture: None,
+                to: Square::C4,
+                promotion: None,
+            },
         );
     }
 
