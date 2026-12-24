@@ -15,10 +15,22 @@ fuzz_target!(|data: Data| {
         return;
     };
     let mut pos = data.pos;
-    while let Ok(Some(m)) = decoder.decode_next(&pos) {
-        let Ok(after) = pos.play(m) else {
-            return;
-        };
-        pos = after;
+    loop {
+        let unchecked = decoder.clone().decode_next_unchecked(&pos);
+        let checked = decoder.decode_next(&pos);
+        match unchecked {
+            Ok(Some(m)) if pos.is_legal(m) => {
+                assert_eq!(checked.expect("legal"), Some(m));
+                pos.play_unchecked(m);
+            }
+            Ok(None) => {
+                assert_eq!(checked.expect("at end"), None);
+                return;
+            }
+            Ok(Some(_)) | Err(_) => {
+                assert!(checked.is_err());
+                return;
+            }
+        }
     }
 });

@@ -699,6 +699,19 @@ impl Position for VariantPosition {
         }
     }
 
+    fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+        match self {
+            VariantPosition::Chess(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::Atomic(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::Antichess(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::KingOfTheHill(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::ThreeCheck(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::Crazyhouse(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::RacingKings(pos) => pos.is_legal_assuming_pseudo_legal(m),
+            VariantPosition::Horde(pos) => pos.is_legal_assuming_pseudo_legal(m),
+        }
+    }
+
     fn zobrist_hash<V: ZobristValue>(&self, mode: EnPassantMode) -> V {
         match self {
             VariantPosition::Chess(pos) => pos.zobrist_hash(mode),

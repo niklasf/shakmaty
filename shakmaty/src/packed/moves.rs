@@ -39,7 +39,7 @@ use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 /// let mut pos = Chess::default();
 /// let mut decoder = PackedMovesDecoder::new(bytes)?;
 /// while let Some(m) = decoder.decode_next(&pos)? {
-///     pos.play_unchecked(m); // Use Position::play() for untrusted bytes
+///     pos.play_unchecked(m);
 /// }
 /// # assert_eq!(pos, start);
 /// # Ok::<_, shakmaty::packed::UnpackMovesError>(())
@@ -251,14 +251,39 @@ impl<'a> PackedMovesDecoder<'a> {
     /// Decode the next move, to be played in the given position, or `None` at
     /// the end.
     ///
-    /// If the encoding is not trusted, or the position could be a different one,
-    /// then the move is not guaranteed to be legal.
+    /// The returned move is legal in the given position. See
+    /// [`PackedMovesDecoder::decode_next_unchecked()`] for a faster alternative,
+    /// if the encoding is trusted.
     ///
     /// # Errors
     ///
-    /// Invalid encoding for the given position.
+    /// Invalid encoding for the given position, or illegal move.
     #[inline]
     pub fn decode_next<P: Position>(&mut self, pos: &P) -> Result<Option<Move>, UnpackMovesError> {
+        match self.decode_next_unchecked(pos)? {
+            Some(m) if !pos.is_legal_assuming_pseudo_legal(m) => {
+                Err(UnpackMovesError { _priv: () })
+            }
+            m => Ok(m),
+        }
+    }
+
+    /// Decode the next move, to be played in the given position, or `None` at
+    /// the end, without checking that it is legal.
+    ///
+    /// Use only if the bytes are known to encode legal moves from the same
+    /// starting position. Otherwise, the returned move might not be legal, so
+    /// that [`Position::play_unchecked()`] may panic.
+    ///
+    /// # Errors
+    ///
+    /// Invalid encoding for the given position. Not all invalid encodings are
+    /// detected.
+    #[inline]
+    pub fn decode_next_unchecked<P: Position>(
+        &mut self,
+        pos: &P,
+    ) -> Result<Option<Move>, UnpackMovesError> {
         if self.reader.pos >= self.reader.len {
             return Ok(None);
         }
@@ -501,6 +526,8 @@ mod tests {
         let mut pos = start.clone();
         let mut decoder = packed.decode();
         for &m in moves {
+            let unchecked = decoder.clone().decode_next_unchecked(&pos);
+            assert_eq!(unchecked.expect("valid"), Some(m));
             assert_eq!(decoder.decode_next(&pos).expect("valid"), Some(m));
             pos.play_unchecked(m);
         }
@@ -555,6 +582,87 @@ mod tests {
                 }
                 assert_roundtrip(&start, &moves);
             }
+        }
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_legality() {
+        use crate::variant::{Variant, VariantPosition};
+
+        fn assert_legality(pos: &VariantPosition) {
+            let mut accepted = 0;
+            let mut check = |m| {
+                let legal = pos.is_legal(m);
+                assert_eq!(
+                    pos.is_legal_assuming_pseudo_legal(m),
+                    legal,
+                    "{m:?} in {pos:?}"
+                );
+                accepted += usize::from(legal);
+            };
+
+            // Everything that can be encoded in this position.
+            for piece_index in 0..piece_slots(pos) {
+                for bits in 0..1 << 9 {
+                    let mut writer = BitWriter::default();
+                    writer.write(piece_index as u64, bits_for(piece_slots(pos)));
+                    writer.write(bits, 9);
+                    let bytes = writer.finish();
+                    let mut reader = BitReader::new(&bytes).expect("terminated");
+                    if let Some(m) = decode_move(&mut reader, pos) {
+                        // Visit each move only once, with unused bits zero.
+                        let used = reader.pos as u32 - bits_for(piece_slots(pos));
+                        if bits >> used == 0 {
+                            check(m);
+                        }
+                    }
+                }
+            }
+            assert_eq!(accepted, pos.legal_moves().len(), "{pos:?}");
+        }
+
+        let mut seed = 1u64;
+        for variant in Variant::ALL {
+            for _ in 0..2 {
+                let mut pos = VariantPosition::new(variant);
+                for _ in 0..100 {
+                    assert_legality(&pos);
+                    let legals = pos.legal_moves();
+                    if legals.is_empty() {
+                        break;
+                    }
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    pos.play_unchecked(legals[(seed % legals.len() as u64) as usize]);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::unusual_byte_groupings)] // Grouped by meaning
+    #[test]
+    fn test_illegal() {
+        for (fen, bytes) in [
+            // Castling through a piece, Ke1xa1
+            ("4k3/8/8/8/8/8/8/R2QK3 w Q - 0 1", &[0b1_0_0010][..]),
+            // Castling out of check
+            ("4r1k1/8/8/8/8/8/8/4K2R w K - 0 1", &[0b1_010_0]),
+            // Pinned knight
+            ("4r1k1/8/8/8/8/8/4N3/4K3 w - - 0 1", &[0b1_000_1]),
+            // En passant discovers a check along the rank
+            ("8/8/8/K2pP2r/8/8/8/7k w - d6 0 1", &[0b1_0_1]),
+            // Promotion to pawn and king
+            ("8/P7/8/8/8/8/8/k6K w - - 0 1", &[0b1_000_1]),
+            ("8/P7/8/8/8/8/8/k6K w - - 0 1", &[0b1_101_1]),
+        ] {
+            let pos = position::<Chess>(fen);
+            let mut decoder = PackedMovesDecoder::new(bytes).expect("terminated");
+            let m = decoder.clone().decode_next_unchecked(&pos);
+            let m = m.expect("pseudo-legal").expect("not at end");
+            assert!(!pos.is_legal(m), "{m:?} in {fen}");
+            assert!(decoder.decode_next(&pos).is_err(), "{m:?} in {fen}");
         }
     }
 

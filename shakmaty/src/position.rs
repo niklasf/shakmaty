@@ -670,6 +670,22 @@ pub trait Position {
     /// [`Position::play()`] if you cannot guarantee legality.
     fn play_unchecked(&mut self, m: Move);
 
+    /// Tests a move for legality, given that it is already known to be
+    /// pseudo-legal in this position: a drop, or a move of a piece of the side
+    /// to move to one of its pseudo-legal targets, with consistent captures,
+    /// and with a promotion role (but possibly not a valid one) exactly if a
+    /// pawn reaches the backrank.
+    ///
+    /// Pseudo-legal targets ignore checks and any special rules of variants,
+    /// and include all rooks with castling rights for kings on their backrank.
+    ///
+    /// Must be equivalent to [`Position::is_legal()`] for such moves, which is
+    /// always a correct implementation. Unspecified for other moves.
+    #[doc(hidden)]
+    fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+        self.is_legal(m)
+    }
+
     // Implementation note: Trait methods above this comment should be made
     // available for VariantPosition. The provided methods below this comment
     // are never overwritten in implementations, but for simplicity of use
@@ -1202,6 +1218,10 @@ impl Position for Chess {
             &mut self.fullmoves,
             m,
         );
+    }
+
+    fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+        is_pseudo_legal_move_safe(self, self.board().king_of(self.turn()), m)
     }
 
     fn legal_moves(&self) -> MoveList {
@@ -2046,6 +2066,10 @@ pub(crate) mod variant {
             self.chess.play_unchecked(m);
         }
 
+        fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+            !self.is_variant_end() && self.chess.is_legal_assuming_pseudo_legal(m)
+        }
+
         fn legal_moves(&self) -> MoveList {
             if self.is_variant_end() {
                 MoveList::new()
@@ -2207,6 +2231,10 @@ pub(crate) mod variant {
                 let checks = self.remaining_checks.get_mut(turn);
                 *checks = checks.saturating_sub(1);
             }
+        }
+
+        fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+            !self.is_variant_end() && self.chess.is_legal_assuming_pseudo_legal(m)
         }
 
         fn legal_moves(&self) -> MoveList {
@@ -2467,6 +2495,13 @@ pub(crate) mod variant {
                 &mut self.chess.fullmoves,
                 m,
             );
+        }
+
+        fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+            match m {
+                Move::Put { .. } => self.is_legal(m),
+                _ => self.chess.is_legal_assuming_pseudo_legal(m),
+            }
         }
 
         fn legal_moves(&self) -> MoveList {
@@ -3069,6 +3104,10 @@ pub(crate) mod variant {
                 &mut self.fullmoves,
                 m,
             );
+        }
+
+        fn is_legal_assuming_pseudo_legal(&self, m: Move) -> bool {
+            is_pseudo_legal_move_safe(self, self.board().king_of(self.turn()), m)
         }
 
         fn legal_moves(&self) -> MoveList {
@@ -4266,6 +4305,40 @@ fn is_safe<P: Position>(pos: &P, king: Square, m: Move, blockers: Bitboard) -> b
         }
         _ => true,
     }
+}
+
+/// Implements [`Position::is_legal_assuming_pseudo_legal()`] for variants where
+/// the only restriction on pseudo-legal moves is the safety of the king, if any.
+#[inline]
+fn is_pseudo_legal_move_safe<P: Position>(pos: &P, king: Option<Square>, m: Move) -> bool {
+    let (from, to, captured) = match m {
+        Move::Normal {
+            promotion: Some(Role::Pawn | Role::King),
+            ..
+        }
+        | Move::Put { .. } => return false,
+        Move::Normal { from, to, .. } => (from, to, to),
+        Move::EnPassant { from, to } => (from, to, Square::from_coords(to.file(), from.rank())),
+        Move::Castle { king, rook } => {
+            return pos
+                .castling_moves(CastlingSide::from_king_side(king < rook))
+                .contains(&m);
+        }
+    };
+
+    king.is_none_or(|king| {
+        // Look for attackers of the king after the move.
+        let king = if from == king { to } else { king };
+        let occupied = pos
+            .board()
+            .occupied()
+            .without(from)
+            .without(captured)
+            .with(to);
+        pos.king_attackers(king, !pos.turn(), occupied)
+            .without(captured)
+            .is_empty()
+    })
 }
 
 fn is_san_candidate(role: Role, to: Square, m: Move) -> bool {
