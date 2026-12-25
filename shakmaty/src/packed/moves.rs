@@ -2,6 +2,8 @@
 use alloc::vec::Vec;
 use core::{error, fmt};
 
+#[cfg(feature = "alloc")]
+use crate::ByRole;
 use crate::{Bitboard, Move, Position, Rank, Role, Square, attacks};
 
 /// A compactly encoded sequence of legal moves, usually about 6 bits per
@@ -348,22 +350,63 @@ fn square_index(sq: Square, mask: Bitboard) -> u64 {
 }
 
 #[cfg(feature = "alloc")]
+#[inline]
+fn pseudo_legal_targets_branchless<P: Position>(pos: &P, role: Role, from: Square) -> Bitboard {
+    if role == Role::Pawn {
+        return pseudo_legal_targets(pos, Role::Pawn, from);
+    }
+
+    // Look up all kinds of piece attacks and mask them, instead of branching on
+    // the role, which is hard to predict. This is faster for encoding, but
+    // slower for decoding, where it does not reduce the number of mispredicted
+    // branches. Compilers tend to turn computed masks back into branches, so
+    // use a table.
+    const N: Bitboard = Bitboard::EMPTY;
+    const Y: Bitboard = Bitboard::FULL;
+    static MASKS: ByRole<[Bitboard; 4]> = ByRole {
+        pawn: [N, N, N, N],
+        knight: [Y, N, N, N],
+        bishop: [N, Y, N, N],
+        rook: [N, N, Y, N],
+        queen: [N, Y, Y, N],
+        king: [N, N, N, Y],
+    };
+    let [knight, bishop, rook, king] = *MASKS.get(role);
+
+    let occupied = pos.board().occupied();
+    let mut targets = (attacks::knight_attacks(from) & knight)
+        | (attacks::bishop_attacks(from, occupied) & bishop)
+        | (attacks::rook_attacks(from, occupied) & rook)
+        | (attacks::king_attacks(from) & king);
+    targets &= !pos.us();
+
+    let castling = pos.castles().castling_rights() & pos.turn().backrank();
+    if (role == Role::King) & (from.rank() == pos.turn().backrank()) & castling.any() {
+        targets |= castling;
+    }
+    targets
+}
+
+#[cfg(feature = "alloc")]
 fn encode_move<P: Position>(writer: &mut BitWriter, pos: &P, m: Move) {
     let piece_bits = bits_for(piece_slots(pos));
     if let Some(from) = m.from() {
-        let targets = pseudo_legal_targets(pos, m.role(), from);
+        let targets = pseudo_legal_targets_branchless(pos, m.role(), from);
         assert!(
             targets.contains(m.to()),
             "target square of encoded move must be pseudo-legal"
         );
         let target_bits = bits_for(targets.count());
-        writer.write(square_index(from, pos.us()), piece_bits);
-        writer.write(square_index(m.to(), targets), target_bits);
+
+        // Combine into a single write.
+        let mut value =
+            square_index(from, pos.us()) | (square_index(m.to(), targets) << piece_bits);
+        let mut bits = piece_bits + target_bits;
         if let Some(promotion) = m.promotion() {
-            writer.write(role_index(promotion), bits_for(6));
-        } else if piece_bits == 0 && target_bits == 0 {
-            writer.write(0, 1); // Force at least one bit per move
+            value |= role_index(promotion) << bits;
+            bits += bits_for(6);
         }
+        writer.write(value, bits.max(1)); // Force at least one bit per move
     } else {
         writer.write(pos.us().count() as u64, piece_bits);
         writer.write(role_index(m.role()), bits_for(6));
@@ -433,7 +476,7 @@ fn read_role(reader: &mut BitReader<'_>) -> Option<Role> {
 #[derive(Debug, Clone, Default)]
 struct BitWriter {
     buf: Vec<u8>,
-    /// Bits not yet written to the buffer, fewer than 8 between writes.
+    /// Bits not yet written to the buffer, fewer than 32 between writes.
     acc: u64,
     len: u32,
 }
@@ -442,21 +485,20 @@ struct BitWriter {
 impl BitWriter {
     #[inline]
     fn write(&mut self, value: u64, bits: u32) {
-        debug_assert!(bits <= 56);
+        debug_assert!(bits <= 32);
         self.acc |= value << self.len;
         self.len += bits;
-        while self.len >= 8 {
-            self.buf.push(self.acc as u8);
-            self.acc >>= 8;
-            self.len -= 8;
+        if self.len >= 32 {
+            self.buf.extend_from_slice(&(self.acc as u32).to_le_bytes());
+            self.acc >>= 32;
+            self.len -= 32;
         }
     }
 
     fn finish(mut self) -> Vec<u8> {
         self.write(1, 1);
-        if self.len > 0 {
-            self.buf.push(self.acc as u8);
-        }
+        let tail = self.len.div_ceil(8) as usize;
+        self.buf.extend_from_slice(&self.acc.to_le_bytes()[..tail]);
         self.buf
     }
 }
