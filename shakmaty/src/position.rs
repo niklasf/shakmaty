@@ -347,6 +347,16 @@ pub struct PositionError<P> {
 }
 
 impl<P> PositionError<P> {
+    /// Creates an error from a position and the reasons for rejecting it.
+    /// Useful when implementing [`FromSetup`] for custom positions.
+    ///
+    /// The position will be returned if all `kinds` of errors are ignored, so
+    /// invalid castling rights and en passant squares should already be
+    /// discarded.
+    pub const fn new(pos: P, kinds: PositionErrorKinds) -> PositionError<P> {
+        PositionError { pos, errors: kinds }
+    }
+
     fn ignore(mut self, ignore: PositionErrorKinds) -> Result<P, Self> {
         self.errors -= ignore;
         match self {
@@ -467,6 +477,27 @@ pub trait FromSetup: Sized {
     /// # Ok::<_, PositionError<_>>(())
     /// ```
     fn from_setup(setup: Setup, mode: CastlingMode) -> Result<Self, PositionError<Self>>;
+
+    /// Set up a [`Position`], skipping validation.
+    ///
+    /// It is the callers responsibility to ensure that the setup is entirely
+    /// valid, or has only ignorable errors.
+    ///
+    /// Equivalent to [`FromSetup::from_setup()`] followed by ignoring
+    /// all errors:
+    ///
+    /// * Invalid castling rights are silently dropped.
+    /// * Invalid en passant squares are silently dropped.
+    /// * Impossible material configurations with too much material are
+    ///   accepted.
+    /// * Impossible checker alignment (not to be confused with the opposite
+    ///   king being in check) is accepted.
+    ///
+    /// # Panics
+    ///
+    /// May panic for invalid setups with unignorable errors, or produce
+    /// bad positions that may or may not panic on future calls.
+    fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Self;
 }
 
 /// A playable chess or chess variant position. See [`Chess`] for a concrete
@@ -1047,48 +1078,6 @@ impl Chess {
         pos.is_check()
     }
 
-    #[allow(clippy::type_complexity)]
-    fn from_setup_internal(
-        setup: Setup,
-        mode: CastlingMode,
-    ) -> (
-        Chess,
-        Option<ByColor<ByRole<u8>>>,
-        Option<ByColor<RemainingChecks>>,
-        PositionErrorKinds,
-    ) {
-        let mut errors = PositionErrorKinds::empty();
-
-        let castles = match Castles::from_setup(&setup, mode) {
-            Ok(castles) => castles,
-            Err(castles) => {
-                errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
-                castles
-            }
-        };
-
-        let ep_square = match EnPassant::from_setup(&setup) {
-            Ok(ep_square) => ep_square,
-            Err(()) => {
-                errors |= PositionErrorKinds::INVALID_EP_SQUARE;
-                None
-            }
-        };
-
-        let pos = Chess {
-            board: setup.board,
-            turn: setup.turn,
-            castles,
-            ep_square,
-            halfmoves: setup.halfmoves,
-            fullmoves: setup.fullmoves,
-        };
-
-        errors |= validate(&pos, ep_square);
-
-        (pos, setup.pockets, setup.remaining_checks, errors)
-    }
-
     /// Initial position of any regular chess game.
     pub const fn new() -> Chess {
         Chess {
@@ -1152,8 +1141,21 @@ impl Eq for Chess {}
 
 impl FromSetup for Chess {
     fn from_setup(setup: Setup, mode: CastlingMode) -> Result<Chess, PositionError<Chess>> {
-        let (pos, _, _, errors) = Chess::from_setup_internal(setup, mode);
+        let claims = SetupClaims::new(&setup);
+        let pos = Chess::from_setup_unchecked(setup, mode);
+        let errors = validate(&pos, claims);
         PositionError { pos, errors }.strict()
+    }
+
+    fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Chess {
+        Chess {
+            castles: Castles::from_setup_lossy(&setup, mode),
+            ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+            board: setup.board,
+            turn: setup.turn,
+            halfmoves: setup.halfmoves,
+            fullmoves: setup.fullmoves,
+        }
     }
 }
 
@@ -1414,36 +1416,11 @@ pub(crate) mod variant {
 
     impl FromSetup for Atomic {
         fn from_setup(setup: Setup, mode: CastlingMode) -> Result<Atomic, PositionError<Atomic>> {
-            let mut errors = PositionErrorKinds::empty();
+            let claims = SetupClaims::new(&setup);
+            let pos = Atomic::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos, claims);
 
-            let castles = match Castles::from_setup(&setup, mode) {
-                Ok(castles) => castles,
-                Err(castles) => {
-                    errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
-                    castles
-                }
-            };
-
-            let ep_square = match EnPassant::from_setup(&setup) {
-                Ok(ep_square) => ep_square,
-                Err(()) => {
-                    errors |= PositionErrorKinds::INVALID_EP_SQUARE;
-                    None
-                }
-            };
-
-            let pos = Atomic {
-                board: setup.board,
-                turn: setup.turn,
-                castles,
-                ep_square,
-                halfmoves: setup.halfmoves,
-                fullmoves: setup.fullmoves,
-            };
-
-            errors |= validate(&pos, ep_square);
-
-            if ep_square.is_none() {
+            if pos.ep_square.is_none() {
                 // Other king moving away can cause many checks to be given
                 // at the same time. We do not check the details, or even that
                 // the other king really is close.
@@ -1456,6 +1433,17 @@ pub(crate) mod variant {
             }
 
             PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Atomic {
+            Atomic {
+                castles: Castles::from_setup_lossy(&setup, mode),
+                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                board: setup.board,
+                turn: setup.turn,
+                halfmoves: setup.halfmoves,
+                fullmoves: setup.fullmoves,
+            }
         }
     }
 
@@ -1788,30 +1776,9 @@ pub(crate) mod variant {
             setup: Setup,
             mode: CastlingMode,
         ) -> Result<Antichess, PositionError<Antichess>> {
-            let mut errors = PositionErrorKinds::empty();
-
-            let ep_square = match EnPassant::from_setup(&setup) {
-                Ok(ep_square) => ep_square,
-                Err(()) => {
-                    errors |= PositionErrorKinds::INVALID_EP_SQUARE;
-                    None
-                }
-            };
-
-            let pos = Antichess {
-                board: setup.board,
-                turn: setup.turn,
-                castles: Castles::empty(mode),
-                ep_square,
-                halfmoves: setup.halfmoves,
-                fullmoves: setup.fullmoves,
-            };
-
-            if setup.castling_rights.any() {
-                errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
-            }
-
-            errors |= validate(&pos, ep_square)
+            let claims = SetupClaims::new(&setup);
+            let pos = Antichess::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos, claims)
                 - PositionErrorKinds::MISSING_KING
                 - PositionErrorKinds::TOO_MANY_KINGS
                 - PositionErrorKinds::OPPOSITE_CHECK
@@ -1822,6 +1789,17 @@ pub(crate) mod variant {
             }
 
             PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Antichess {
+            Antichess {
+                castles: Castles::empty(mode),
+                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                board: setup.board,
+                turn: setup.turn,
+                halfmoves: setup.halfmoves,
+                fullmoves: setup.fullmoves,
+            }
         }
     }
 
@@ -2003,12 +1981,16 @@ pub(crate) mod variant {
             setup: Setup,
             mode: CastlingMode,
         ) -> Result<KingOfTheHill, PositionError<KingOfTheHill>> {
-            let (chess, _, _, errors) = Chess::from_setup_internal(setup, mode);
-            PositionError {
-                errors,
-                pos: KingOfTheHill { chess },
+            let claims = SetupClaims::new(&setup);
+            let pos = KingOfTheHill::from_setup_unchecked(setup, mode);
+            let errors = validate(&pos.chess, claims);
+            PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> KingOfTheHill {
+            KingOfTheHill {
+                chess: Chess::from_setup_unchecked(setup, mode),
             }
-            .strict()
         }
     }
 
@@ -2156,21 +2138,26 @@ pub(crate) mod variant {
             setup: Setup,
             mode: CastlingMode,
         ) -> Result<ThreeCheck, PositionError<ThreeCheck>> {
-            let (chess, _, remaining_checks, mut errors) = Chess::from_setup_internal(setup, mode);
+            let claims = SetupClaims::new(&setup);
+            let pos = ThreeCheck::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos.chess, claims);
 
-            let remaining_checks = remaining_checks.unwrap_or_default();
-            if remaining_checks.iter().all(|remaining| remaining.is_zero()) {
+            if pos
+                .remaining_checks
+                .iter()
+                .all(|remaining| remaining.is_zero())
+            {
                 errors |= PositionErrorKinds::VARIANT;
             }
 
-            PositionError {
-                errors,
-                pos: ThreeCheck {
-                    chess,
-                    remaining_checks,
-                },
+            PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> ThreeCheck {
+            ThreeCheck {
+                remaining_checks: setup.remaining_checks.unwrap_or_default(),
+                chess: Chess::from_setup_unchecked(setup, mode),
             }
-            .strict()
         }
     }
 
@@ -2357,12 +2344,16 @@ pub(crate) mod variant {
             setup: Setup,
             mode: CastlingMode,
         ) -> Result<Crazyhouse, PositionError<Crazyhouse>> {
-            let promoted = setup.promoted
-                & setup.board.occupied()
-                & !setup.board.pawns()
-                & !setup.board.kings();
-            let (chess, pockets, _, mut errors) = Chess::from_setup_internal(setup, mode);
-            let pockets = pockets.unwrap_or_default();
+            let claims = SetupClaims::new(&setup);
+            let pos = Crazyhouse::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos.chess, claims);
+
+            let Crazyhouse {
+                chess,
+                promoted,
+                pockets,
+            } = &pos;
+            let promoted = *promoted;
 
             if pockets.white.king > 0 || pockets.black.king > 0 {
                 errors |= PositionErrorKinds::TOO_MANY_KINGS;
@@ -2399,15 +2390,18 @@ pub(crate) mod variant {
                 errors |= PositionErrorKinds::TOO_MUCH_MATERIAL;
             }
 
-            PositionError {
-                errors,
-                pos: Crazyhouse {
-                    chess,
-                    promoted,
-                    pockets,
-                },
+            PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Crazyhouse {
+            Crazyhouse {
+                promoted: setup.promoted
+                    & setup.board.occupied()
+                    & !setup.board.pawns()
+                    & !setup.board.kings(),
+                pockets: setup.pockets.unwrap_or_default(),
+                chess: Chess::from_setup_unchecked(setup, mode),
             }
-            .strict()
         }
     }
 
@@ -2698,38 +2692,24 @@ pub(crate) mod variant {
             setup: Setup,
             mode: CastlingMode,
         ) -> Result<RacingKings, PositionError<RacingKings>> {
-            let mut errors = PositionErrorKinds::empty();
+            let claims = SetupClaims::new(&setup);
+            let pos = RacingKings::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos, claims);
 
-            if setup.castling_rights.any() {
-                errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
-            }
-
-            if setup.board.pawns().any() {
+            if pos.board.pawns().any() {
                 errors |= PositionErrorKinds::VARIANT;
             }
 
             for color in Color::ALL {
-                let us = setup.board.by_color(color);
-                if (setup.board.knights() & us).count() > 2
-                    || (setup.board.bishops() & us).count() > 2
-                    || (setup.board.rooks() & us).count() > 2
-                    || (setup.board.queens() & us).more_than_one()
+                let us = pos.board.by_color(color);
+                if (pos.board.knights() & us).count() > 2
+                    || (pos.board.bishops() & us).count() > 2
+                    || (pos.board.rooks() & us).count() > 2
+                    || (pos.board.queens() & us).more_than_one()
                 {
                     errors |= PositionErrorKinds::TOO_MUCH_MATERIAL;
                 }
             }
-
-            if setup.ep_square.is_some() {
-                errors |= PositionErrorKinds::INVALID_EP_SQUARE;
-            }
-
-            let pos = RacingKings {
-                board: setup.board,
-                turn: setup.turn,
-                castles: Castles::empty(mode),
-                halfmoves: setup.halfmoves,
-                fullmoves: setup.fullmoves,
-            };
 
             if pos.is_check() {
                 errors |= PositionErrorKinds::IMPOSSIBLE_CHECK;
@@ -2742,9 +2722,17 @@ pub(crate) mod variant {
                 errors |= PositionErrorKinds::VARIANT;
             }
 
-            errors |= validate(&pos, None);
-
             PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> RacingKings {
+            RacingKings {
+                castles: Castles::empty(mode),
+                board: setup.board,
+                turn: setup.turn,
+                halfmoves: setup.halfmoves,
+                fullmoves: setup.fullmoves,
+            }
         }
     }
 
@@ -2982,34 +2970,9 @@ pub(crate) mod variant {
 
     impl FromSetup for Horde {
         fn from_setup(setup: Setup, mode: CastlingMode) -> Result<Horde, PositionError<Horde>> {
-            let mut errors = PositionErrorKinds::empty();
-
-            let castles = match Castles::from_setup(&setup, mode) {
-                Ok(castles) => castles,
-                Err(castles) => {
-                    errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
-                    castles
-                }
-            };
-
-            let ep_square = match EnPassant::from_setup(&setup) {
-                Ok(ep_square) => ep_square,
-                Err(()) => {
-                    errors |= PositionErrorKinds::INVALID_EP_SQUARE;
-                    None
-                }
-            };
-
-            let pos = Horde {
-                board: setup.board,
-                turn: setup.turn,
-                castles,
-                ep_square,
-                halfmoves: setup.halfmoves,
-                fullmoves: setup.fullmoves,
-            };
-
-            errors |= validate(&pos, ep_square)
+            let claims = SetupClaims::new(&setup);
+            let pos = Horde::from_setup_unchecked(setup, mode);
+            let mut errors = validate(&pos, claims)
                 - PositionErrorKinds::PAWNS_ON_BACKRANK
                 - PositionErrorKinds::MISSING_KING
                 - PositionErrorKinds::TOO_MUCH_MATERIAL;
@@ -3040,6 +3003,17 @@ pub(crate) mod variant {
             }
 
             PositionError { pos, errors }.strict()
+        }
+
+        fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Horde {
+            Horde {
+                castles: Castles::from_setup_lossy(&setup, mode),
+                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                board: setup.board,
+                turn: setup.turn,
+                halfmoves: setup.halfmoves,
+                fullmoves: setup.fullmoves,
+            }
         }
     }
 
@@ -3517,8 +3491,33 @@ fn do_move(
     *turn = !color;
 }
 
-fn validate<P: Position>(pos: &P, ep_square: Option<EnPassant>) -> PositionErrorKinds {
+/// Parts of a [`Setup`] that are sanitized when creating a position, kept to
+/// detect if anything had to be discarded.
+struct SetupClaims {
+    castling_rights: Bitboard,
+    ep_square: Option<Square>,
+}
+
+impl SetupClaims {
+    fn new(setup: &Setup) -> SetupClaims {
+        SetupClaims {
+            castling_rights: setup.castling_rights,
+            ep_square: setup.ep_square,
+        }
+    }
+}
+
+fn validate<P: Position>(pos: &P, claims: SetupClaims) -> PositionErrorKinds {
     let mut errors = PositionErrorKinds::empty();
+
+    if pos.castles().castling_rights() != claims.castling_rights {
+        errors |= PositionErrorKinds::INVALID_CASTLING_RIGHTS;
+    }
+
+    let ep_square = pos.maybe_ep_square().map(EnPassant);
+    if pos.maybe_ep_square() != claims.ep_square {
+        errors |= PositionErrorKinds::INVALID_EP_SQUARE;
+    }
 
     if pos.board().occupied().is_empty() {
         errors |= PositionErrorKinds::EMPTY_BOARD;
@@ -4934,5 +4933,40 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(error_kinds, expected_error_kinds, "epd: {epd}");
         }
+    }
+
+    #[test]
+    fn test_position_error_new() {
+        let err = PositionError::new(Chess::default(), PositionErrorKinds::TOO_MUCH_MATERIAL);
+        assert_eq!(err.kinds(), PositionErrorKinds::TOO_MUCH_MATERIAL);
+        let err = err.ignore_impossible_check().expect_err("not ignored");
+        let pos = err.ignore_too_much_material().expect("ignored");
+        assert_eq!(pos, Chess::default());
+    }
+
+    #[test]
+    fn test_from_setup_unchecked() {
+        // Impossible material, but otherwise fine.
+        let setup = "4k3/pppppppp/8/8/8/8/PPPPPPPP/QQ2K3 w - - 0 1"
+            .parse::<Fen>()
+            .expect("valid fen")
+            .into_setup();
+        let checked = Chess::from_setup(setup.clone(), CastlingMode::Standard)
+            .or_else(PositionError::ignore_too_much_material)
+            .expect("otherwise valid");
+        let unchecked = Chess::from_setup_unchecked(setup, CastlingMode::Standard);
+        assert_eq!(unchecked, checked);
+
+        // Invalid castling rights and en passant square are discarded.
+        let mut setup = Setup::initial();
+        setup.board.discard_piece_at(Square::A1);
+        setup.ep_square = Some(Square::E3);
+        let pos = Chess::from_setup_unchecked(setup, CastlingMode::Standard);
+        assert_eq!(
+            pos.castles().castling_rights(),
+            Bitboard::CORNERS.without(Square::A1)
+        );
+        assert_eq!(pos.maybe_ep_square(), None);
+        assert_eq!(pos.legal_moves().len(), 20);
     }
 }

@@ -261,6 +261,25 @@ impl VariantPosition {
         }
     }
 
+    /// Set up a position, skipping validation. See
+    /// [`FromSetup::from_setup_unchecked()`].
+    pub fn from_setup_unchecked(
+        variant: Variant,
+        setup: Setup,
+        mode: CastlingMode,
+    ) -> VariantPosition {
+        match variant {
+            Variant::Chess => Chess::from_setup_unchecked(setup, mode).into(),
+            Variant::Atomic => Atomic::from_setup_unchecked(setup, mode).into(),
+            Variant::Antichess => Antichess::from_setup_unchecked(setup, mode).into(),
+            Variant::KingOfTheHill => KingOfTheHill::from_setup_unchecked(setup, mode).into(),
+            Variant::ThreeCheck => ThreeCheck::from_setup_unchecked(setup, mode).into(),
+            Variant::Crazyhouse => Crazyhouse::from_setup_unchecked(setup, mode).into(),
+            Variant::RacingKings => RacingKings::from_setup_unchecked(setup, mode).into(),
+            Variant::Horde => Horde::from_setup_unchecked(setup, mode).into(),
+        }
+    }
+
     #[allow(clippy::result_large_err)] // Ok variant is also large
     pub fn swap_turn(self) -> Result<VariantPosition, PositionError<VariantPosition>> {
         let mode = self.castles().mode();

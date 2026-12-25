@@ -1,4 +1,4 @@
-use core::{convert::identity, num::NonZeroU32};
+use core::num::NonZeroU32;
 
 use crate::{
     Bitboard, Board, ByCastlingSide, ByColor, ByRole, CastlingMode, CastlingSide, Color, File,
@@ -202,8 +202,8 @@ impl Default for Castles {
 
 impl CastlingMode {
     pub fn detect(setup: &Setup) -> CastlingMode {
-        let standard = Castles::from_setup(setup, CastlingMode::Standard).unwrap_or_else(identity);
-        let chess960 = Castles::from_setup(setup, CastlingMode::Chess960).unwrap_or_else(identity);
+        let standard = Castles::from_setup_lossy(setup, CastlingMode::Standard);
+        let chess960 = Castles::from_setup_lossy(setup, CastlingMode::Chess960);
         CastlingMode::from_standard(standard.mask == chess960.mask)
     }
 }
@@ -236,7 +236,29 @@ impl Castles {
         }
     }
 
+    /// Gets the castling rights and paths for the given setup.
+    ///
+    /// # Errors
+    ///
+    /// If any castling rights are invalid for the given [`CastlingMode`],
+    /// returns the remaining valid castling rights as the error. See
+    /// [`Castles::from_setup_lossy()`] to always accept these.
     pub fn from_setup(setup: &Setup, mode: CastlingMode) -> Result<Castles, Castles> {
+        let castles = Castles::from_setup_lossy(setup, mode);
+        if castles.castling_rights() == setup.castling_rights {
+            Ok(castles)
+        } else {
+            Err(castles)
+        }
+    }
+
+    /// Like [`Castles::from_setup()`], but silently discards invalid castling
+    /// rights.
+    pub fn from_setup_lossy(setup: &Setup, mode: CastlingMode) -> Castles {
+        if setup.castling_rights.is_empty() {
+            return Castles::empty(mode);
+        }
+
         let mut castles = Castles::empty(mode);
         let rooks = setup.castling_rights & setup.board.rooks();
 
@@ -280,11 +302,7 @@ impl Castles {
             }
         }
 
-        if castles.castling_rights() == setup.castling_rights {
-            Ok(castles)
-        } else {
-            Err(castles)
-        }
+        castles
     }
 
     pub const fn any(&self) -> bool {

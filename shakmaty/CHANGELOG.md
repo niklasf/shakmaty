@@ -8,10 +8,16 @@ Breaking changes:
   actually match Lichess. Existing data needs unpacking with 0.30.x.
 - `Bitboard::nth()` is no longer `const`, in order to use `pdep` where it is
   compiled in (`std` and target feature `bmi2`) and fast.
+- Add required method `FromSetup::from_setup_unchecked()`, to skip validation of
+  setups that are already known to be valid.
 
 New features:
 
 - Add `PackedMoves`, a compact encoding for sequences of legal moves.
+- Add `VariantPosition::from_setup_unchecked()`.
+- Add `Castles::from_setup_lossy()`.
+- Add `PositionError::new()`, so that `FromSetup` can be fully implemented for
+  custom positions.
 
 Performance improvements:
 
