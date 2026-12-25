@@ -21,10 +21,10 @@ jobs:
         with:
           toolchain: ${{ matrix.toolchain }}
           targets: thumbv6m-none-eabi
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-hack
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - run: cargo hack check --all --feature-powerset --depth 2 --group-features std,default --ignore-unknown-features --all-targets
         name: check
       - run: cargo hack check --package shakmaty --feature-powerset --depth 2 --exclude-features std,default,arbitrary --target thumbv6m-none-eabi
@@ -32,9 +32,9 @@ jobs:
   check-z-direct-minimal-versions:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-hack
       # exclude private crates and dev targets
@@ -44,7 +44,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - run: cargo doc --all-features
         env:
           RUSTDOCFLAGS: "-D warnings --cfg docs_rs"
@@ -57,15 +57,15 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: cargo-hack
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@v2.91.8
         with:
           tool: gungraun-runner@0.20.0,valgrind
         if: matrix.os == 'ubuntu-latest'
-      - uses: actions/checkout@v7
-      - uses: actions/cache@v6
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v6.1.0
         id: cache
         with:
           path: shakmaty-syzygy/tables
@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: dtolnay/rust-toolchain@nightly
       - run: cargo install cargo-fuzz
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - run: cargo fuzz run bincode_roundtrip -- -max_total_time=60s
       - run: cargo fuzz run fen_from_ascii -- -max_total_time=10s
       - run: cargo fuzz run fen_from_setup -- -max_total_time=10s
