@@ -396,39 +396,34 @@ impl Castles {
 #[derive(Debug, Copy, Clone)]
 pub(crate) struct EnPassant(pub Square);
 
-impl From<EnPassant> for Square {
-    fn from(ep: EnPassant) -> Square {
-        ep.square()
-    }
-}
-
 impl EnPassant {
-    pub fn from_setup(setup: &Setup) -> Result<Option<EnPassant>, ()> {
-        let Some(ep_square) = setup.ep_square else {
-            return Ok(None);
-        };
+    /// Gets the en passant square of the given setup, silently discarding it
+    /// if invalid.
+    pub fn from_setup_lossy(setup: &Setup) -> Option<EnPassant> {
+        let ep_square = EnPassant(setup.ep_square?);
 
-        if ep_square.rank() != setup.turn.relative_rank(Rank::Sixth) {
-            return Err(());
+        if ep_square.square().rank() != setup.turn.relative_rank(Rank::Sixth) {
+            return None;
         }
-
-        let maybe = EnPassant(ep_square);
 
         // The last move must have been a double pawn push. Check for the
         // presence of that pawn.
         if !((setup.board.pawns() & setup.board.by_color(!setup.turn))
-            .contains(maybe.pawn_pushed_to()))
+            .contains(ep_square.pawn_pushed_to()))
         {
-            return Err(());
+            return None;
         }
 
-        if setup.board.occupied().contains(ep_square)
-            || setup.board.occupied().contains(maybe.pawn_pushed_from())
+        if setup.board.occupied().contains(ep_square.square())
+            || setup
+                .board
+                .occupied()
+                .contains(ep_square.pawn_pushed_from())
         {
-            return Err(());
+            return None;
         }
 
-        Ok(Some(EnPassant(ep_square)))
+        Some(ep_square)
     }
 
     #[inline]

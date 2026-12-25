@@ -1150,7 +1150,7 @@ impl FromSetup for Chess {
     fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Chess {
         Chess {
             castles: Castles::from_setup_lossy(&setup, mode),
-            ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+            ep_square: EnPassant::from_setup_lossy(&setup),
             board: setup.board,
             turn: setup.turn,
             halfmoves: setup.halfmoves,
@@ -1438,7 +1438,7 @@ pub(crate) mod variant {
         fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Atomic {
             Atomic {
                 castles: Castles::from_setup_lossy(&setup, mode),
-                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                ep_square: EnPassant::from_setup_lossy(&setup),
                 board: setup.board,
                 turn: setup.turn,
                 halfmoves: setup.halfmoves,
@@ -1794,7 +1794,7 @@ pub(crate) mod variant {
         fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Antichess {
             Antichess {
                 castles: Castles::empty(mode),
-                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                ep_square: EnPassant::from_setup_lossy(&setup),
                 board: setup.board,
                 turn: setup.turn,
                 halfmoves: setup.halfmoves,
@@ -3008,7 +3008,7 @@ pub(crate) mod variant {
         fn from_setup_unchecked(setup: Setup, mode: CastlingMode) -> Horde {
             Horde {
                 castles: Castles::from_setup_lossy(&setup, mode),
-                ep_square: EnPassant::from_setup(&setup).unwrap_or_default(),
+                ep_square: EnPassant::from_setup_lossy(&setup),
                 board: setup.board,
                 turn: setup.turn,
                 halfmoves: setup.halfmoves,
