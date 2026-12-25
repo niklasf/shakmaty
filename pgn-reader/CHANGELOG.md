@@ -1,10 +1,11 @@
 # Changelog for pgn-reader
 
-## Unreleased
+## v0.30.0
 
-- No longer enables the `magics` feature of shakmaty, so that dependents can
-  choose. It is still enabled when also depending on shakmaty with default
-  features.
+- Update shakmaty to `0.31`.
+- Fix unescaping of consecutive backslashes in tag values.
+- Tolerate unescaped quotes inside tag values.
+- No longer enables the `magics` default feature of shakmaty.
 
 ## v0.29.2
 

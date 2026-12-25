@@ -1,28 +1,39 @@
 # Changelog for shakmaty
 
-## Unreleased
+## v0.31.0
 
 Breaking changes:
 
 - `PackedSetup` changes the encoding of remaining checks in Three-check to
-  actually match Lichess. Existing data needs unpacking with 0.30.x.
+  actually match Lichess. Existing Three-check data needs unpacking with 0.30.x.
 - `Bitboard::nth()` is no longer `const`, in order to use `pdep` where it is
-  compiled in (`std` and target feature `bmi2`) and fast.
-- Add required method `FromSetup::from_setup_unchecked()`, to skip validation of
-  setups that are already known to be valid.
+  compiled in (`std` and target feature `bmi2`) and expected to be fast.
+- New required trait method `FromSetup::from_setup_unchecked()`, allowing to
+  skip validation of setups that are already known to be valid.
 
 New features:
 
 - Add `PackedMoves`, a compact encoding for sequences of legal moves.
-- Add `VariantPosition::from_setup_unchecked()`.
-- Add `Castles::from_setup_lossy()`.
-- Add `PositionError::new()`, so that `FromSetup` can be fully implemented for
-  custom positions.
+- Add `FromSetup::from_setup_unchecked()` and `Castles::from_setup_lossy()`.
+- Add `PositionError::new()`.
+- Add `Role::name()` and `impl {Display,FromStr} for Role`.
+
+Bugfixes:
+
+* Fix `MoveList` size too small for `Chess` with non-standard material and
+  `Crazyhouse`.
+* Fix `PackedSetup` could not encode more than 15 Crazyhouse pieces of a single
+  role.
+* Antichess position validation: Reject positions with an empty side that is
+  not to move, reject too many promoted kings.
 
 Performance improvements:
 
-- Optimize sliding attacks without the `magics` feature (~1.15x for perft on
-  x86).
+- Port direct legal move generation from Stockfish, and optimize resolving SANs
+  (~1.2x for perft, ~1.5x for `San::to_move()` on x86).
+- Port optimized sliding attacks without the `magics` feature from Stockfish
+  (combined with the above ~1.35x for perft, ~1.6x for `San::to_move()` on x86
+  without `magics`).
 
 ## v0.30.3
 
