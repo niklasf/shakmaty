@@ -911,6 +911,12 @@ mod parser {
             } else {
                 ascii.get(8).copied().unwrap_or(0)
             };
+        } else if let Some(role) = Role::from_char(char::from(next_byte))
+            && !char::from((w >> 8) as u8).is_ascii_alphanumeric()
+        {
+            promotion = Some(role);
+            len += 1;
+            next_byte = (w >> 8) as u8;
         }
 
         Ok(Parsed {
