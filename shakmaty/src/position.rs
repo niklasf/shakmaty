@@ -1991,7 +1991,12 @@ pub(crate) mod variant {
         ) -> Result<KingOfTheHill, PositionError<KingOfTheHill>> {
             let claims = SetupClaims::new(&setup);
             let pos = KingOfTheHill::from_setup_unchecked(setup, mode);
-            let errors = validate(&pos.chess, claims);
+            let mut errors = validate(&pos.chess, claims);
+
+            if (pos.us() & pos.board().kings() & Bitboard::CENTER).any() {
+                errors |= PositionErrorKinds::VARIANT;
+            }
+
             PositionError { pos, errors }.strict()
         }
 
@@ -2150,10 +2155,9 @@ pub(crate) mod variant {
             let pos = ThreeCheck::from_setup_unchecked(setup, mode);
             let mut errors = validate(&pos.chess, claims);
 
-            if pos
-                .remaining_checks
-                .iter()
-                .all(|remaining| remaining.is_zero())
+            let turn = pos.turn();
+            if pos.remaining_checks[turn].is_zero()
+                || (pos.remaining_checks[!turn].is_zero() && !pos.is_check())
             {
                 errors |= PositionErrorKinds::VARIANT;
             }
@@ -2724,7 +2728,6 @@ pub(crate) mod variant {
             }
 
             if pos.turn().is_black()
-                && (pos.board().white() & pos.board().kings() & Rank::Eighth).any()
                 && (pos.board().black() & pos.board().kings() & Rank::Eighth).any()
             {
                 errors |= PositionErrorKinds::VARIANT;
@@ -3008,6 +3011,10 @@ pub(crate) mod variant {
                         errors |= PositionErrorKinds::PAWNS_ON_BACKRANK;
                     }
                 }
+            }
+
+            if pos.them().is_empty() {
+                errors |= PositionErrorKinds::VARIANT;
             }
 
             PositionError { pos, errors }.strict()
@@ -4710,6 +4717,48 @@ mod tests {
                 winner: Color::White
             })
         );
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_variant_end_from_setup() {
+        use crate::variant::{Variant, VariantPosition};
+
+        for (variant, fen, valid) in [
+            // The king that just moved is on the hill.
+            (Variant::KingOfTheHill, "8/8/8/4k3/8/8/8/4K3 w - -", true),
+            (Variant::KingOfTheHill, "8/8/8/4k3/8/8/8/4K3 b - -", false),
+            (Variant::KingOfTheHill, "8/8/8/2k5/4K3/8/8/8 b - -", true),
+            (Variant::KingOfTheHill, "8/8/3k4/8/4K3/8/8/8 w - -", false),
+            // The side to move is in the final check.
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 0+3", true),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/4RK2 b - - 0+3", false),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/4RK2 w - - 0+3", false),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/5K2 b - - 0+3", false),
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 0+0", false),
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 1+0", false),
+            // Black reached the goal.
+            (Variant::RacingKings, "k7/8/8/8/8/8/8/7K w - -", true),
+            (Variant::RacingKings, "k7/8/8/8/8/8/8/7K b - -", false),
+            // White reached the goal, black can or could catch up.
+            (Variant::RacingKings, "7K/k7/8/8/8/8/8/8 b - -", true),
+            (Variant::RacingKings, "7K/8/k7/8/8/8/8/8 w - -", true),
+            (Variant::RacingKings, "k6K/8/8/8/8/8/8/8 w - -", true),
+            (Variant::RacingKings, "k6K/8/8/8/8/8/8/8 b - -", false),
+            // Horde captured.
+            (Variant::Horde, "4k3/8/8/8/8/8/8/8 w - -", true),
+            (Variant::Horde, "4k3/8/8/8/8/8/8/8 b - -", false),
+        ] {
+            let setup = fen.parse::<Fen>().expect("valid fen").into_setup();
+            let errors = VariantPosition::from_setup(variant, setup, CastlingMode::Standard)
+                .map_or_else(|err| err.kinds(), |_| PositionErrorKinds::empty());
+            let expected = if valid {
+                PositionErrorKinds::empty()
+            } else {
+                PositionErrorKinds::VARIANT
+            };
+            assert_eq!(errors, expected, "{variant:?} {fen}");
+        }
     }
 
     #[cfg(feature = "variant")]
