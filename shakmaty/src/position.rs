@@ -1942,7 +1942,11 @@ pub(crate) mod variant {
                 let blockers = pawns + (us & self.board.rooks()).count() + their_bishops;
                 match safe_bishops.count() {
                     0 => false,
-                    1 => pawns < 1,
+                    // Would have to fill an entire color complex.
+                    _ if pawns == 0 => us.count() < 32,
+                    // Not covered by the search.
+                    _ if !is_standard_material(&self.board, color) => false,
+                    1 => false,
                     2 => pawns < 2 || blockers < 4,
                     5 if pawns == 3 && their_bishops == 1 => true,
                     3..=5 => pawns < 3 || blockers < 6,
@@ -4808,6 +4812,26 @@ mod tests {
                 PositionErrorKinds::VARIANT
             };
             assert_eq!(errors, expected, "{variant:?} {fen}");
+        }
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_antichess_stalemate_with_too_much_material() {
+        use super::variant::Antichess;
+
+        for fen in [
+            "Bb6/1P6/8/4b1b1/4P1P1/4bB1B/4P1B1/5B1B w - - 0 1",
+            "BbB1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B w - - 0 1",
+        ] {
+            let pos: Antichess = fen
+                .parse::<Fen>()
+                .expect("valid fen")
+                .into_position(CastlingMode::Standard)
+                .or_else(PositionError::ignore_too_much_material)
+                .expect("valid position");
+            assert_eq!(pos.outcome().winner(), Some(White), "{fen}");
+            assert!(!pos.has_insufficient_material(White), "{fen}");
         }
     }
 
