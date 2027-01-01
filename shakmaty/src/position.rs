@@ -1918,19 +1918,36 @@ pub(crate) mod variant {
                 false
             } else if self.board.by_color(!color).is_empty() {
                 true
-            } else if (self.board.by_color(!color) & !self.board.bishops()).is_empty()
-                && (self.board.by_color(color) & self.board.pawns()).is_empty()
-            {
-                // The opponent has only bishops. Check if all our bishops can be
-                // captured. With pawns, we might promote or get stalemated.
-                let our_bishops = self.board.by_color(color) & self.board.bishops();
-                let we_some_on_light = (our_bishops & Bitboard::LIGHT_SQUARES).any();
-                let we_some_on_dark = (our_bishops & Bitboard::DARK_SQUARES).any();
-                let they_all_on_dark =
-                    (self.board.by_color(!color) & Bitboard::LIGHT_SQUARES).is_empty();
-                let they_all_on_light =
-                    (self.board.by_color(!color) & Bitboard::DARK_SQUARES).is_empty();
-                (we_some_on_light && they_all_on_dark) || (we_some_on_dark && they_all_on_light)
+            } else if (self.board.by_color(!color) & !self.board.bishops()).is_empty() {
+                // The opponent has only bishops. If they are all on one color
+                // complex, then our bishops on the other one are safe, and we
+                // can only win by getting stalemated.
+                let us = self.board.by_color(color);
+                let their_bishops = self.board.by_color(!color);
+                let safe_bishops = us
+                    & self.board.bishops()
+                    & match (
+                        (their_bishops & Bitboard::LIGHT_SQUARES).is_empty(),
+                        (their_bishops & Bitboard::DARK_SQUARES).is_empty(),
+                    ) {
+                        (true, _) => Bitboard::LIGHT_SQUARES,
+                        (_, true) => Bitboard::DARK_SQUARES,
+                        _ => Bitboard::EMPTY,
+                    };
+
+                // Exhaustive search shows that this requires pawns, supported by
+                // rooks and opposing bishops.
+                let pawns = (us & self.board.pawns()).count();
+                let their_bishops = their_bishops.count();
+                let blockers = pawns + (us & self.board.rooks()).count() + their_bishops;
+                match safe_bishops.count() {
+                    0 => false,
+                    1 => pawns < 1,
+                    2 => pawns < 2 || blockers < 4,
+                    5 if pawns == 3 && their_bishops == 1 => true,
+                    3..=5 => pawns < 3 || blockers < 6,
+                    _ => true,
+                }
             } else if self.board.occupied() == self.board.knights() {
                 match (
                     self.board.white().single_square(),
@@ -4582,6 +4599,28 @@ mod tests {
         );
         assert_insufficient_material::<Antichess>("8/8/8/8/8/2b5/8/R4B2 w - - 0 1", true, false);
         assert_insufficient_material::<Antichess>("Bb6/1P6/8/8/8/8/8/8 w - - 0 1", false, false);
+        assert_insufficient_material::<Antichess>("8/8/8/2b5/8/3B4/4B2P/8 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>("8/8/8/2b5/8/3B4/4BP1P/8 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>(
+            "8/8/8/8/8/4b1b1/4P1P1/5B1B w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "Bb6/1P6/BP6/1P6/8/8/8/8 w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "5bB1/5PRB/6P1/8/8/8/8/8 w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "5bB1/5P1B/5PB1/5PRB/6P1/8/8/8 w - - 0 1",
+            false,
+            false,
+        );
 
         assert_insufficient_material::<KingOfTheHill>(
             "8/5k2/8/8/8/8/3K4/8 w - - 0 1",
