@@ -680,8 +680,9 @@ pub trait Position {
     /// game (even if `!color` cooperates), or insufficient material might only
     /// become apparent after a forced sequence of moves.
     ///
-    /// The minimum guarantee is: Looking only at the material configuration,
-    /// taking into account color complexes of bishops and knights, but not
+    /// The minimum guarantee for positions with
+    /// [strictly valid material](PositionErrorKinds::TOO_MUCH_MATERIAL) is:
+    /// Taking into account color complexes of bishops and knights, but not
     /// concrete piece positions, is there a position with the same material
     /// configuration where `color` can win with a series of legal moves?
     /// If not, then `color` has insufficient winning material.
