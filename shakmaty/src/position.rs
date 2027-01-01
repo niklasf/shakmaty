@@ -1588,8 +1588,11 @@ pub(crate) mod variant {
             // As long as the opponent king is not alone there is always a chance
             // their own piece explodes next to it.
             if (self.board.by_color(!color) & !self.board.kings()).any() {
-                // Unless there are only bishops that cannot explode each other.
-                if self.board().occupied() == self.board().kings() | self.board().bishops() {
+                // Unless there are only bishops that cannot explode each other,
+                // and too few of them to block in their own king.
+                if self.board().occupied() == self.board().kings() | self.board().bishops()
+                    && !(self.board().by_color(!color) & self.board().bishops()).more_than_one()
+                {
                     if (self.board().bishops() & self.board().white() & Bitboard::DARK_SQUARES)
                         .is_empty()
                     {
@@ -3327,20 +3330,10 @@ pub(crate) mod variant {
                     );
                 }
             } else if horde_num == 3 {
-                // A king in the corner is mated by two knights and a bishop or three
-                // knights or the bishop pair and a knight/bishop.
-                if (horde.knight == 2 && horde.bishop == 1)
-                    || horde.knight == 3
-                    || has_bishop_pair(color)
-                {
-                    return false;
-                } else {
-                    // White has two same color bishops and a knight.
-                    // A king on A1 is mated by a bishop on B2, a bishop on C1 and a
-                    // knight on C3, as long as there is another black piece to waste
-                    // a tempo.
-                    return pieces_num == 1;
-                }
+                // A king in the corner is mated by any three minor pieces. In
+                // particular, two same color bishops and a knight can mate a lone king:
+                // A king on A1 is mated by bishops on A3 and B2 and a knight on C3.
+                return false;
             }
 
             true
@@ -4436,6 +4429,7 @@ mod tests {
         assert_insufficient_material::<Chess>("5K2/8/8/1B6/8/k7/6b1/8 w - - 0 39", true, true);
         assert_insufficient_material::<Chess>("8/8/8/4k3/5b2/3K4/8/2B5 w - - 0 33", true, true);
         assert_insufficient_material::<Chess>("3b4/8/8/6b1/8/8/R7/K1k5 w - - 0 1", false, true);
+        assert_insufficient_material::<Chess>("8/8/3k4/8/8/8/B6b/KB6 b - - 0 1", false, false);
     }
 
     #[test]
@@ -4546,6 +4540,8 @@ mod tests {
         assert_insufficient_material::<Atomic>("3Q4/5kKB/8/8/8/8/8/8 b - - 0 1", false, true);
         assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/5K2/4bb2 w - - 0 1", true, false);
         assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/5K2/4nb2 w - - 0 1", true, false);
+        assert_insufficient_material::<Atomic>("kbB5/b7/8/8/8/8/8/1K6 w - - 0 1", false, true);
+        assert_insufficient_material::<Atomic>("8/8/3k4/8/8/8/B6b/KB6 b - - 0 1", true, false);
 
         assert_insufficient_material::<Antichess>("8/4bk2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
         assert_insufficient_material::<Antichess>("4b3/5k2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
@@ -4587,6 +4583,7 @@ mod tests {
 
         assert_insufficient_material::<Horde>("8/5k2/8/8/8/4NN2/8/8 w - - 0 1", true, false);
         assert_insufficient_material::<Horde>("8/8/8/7k/7P/7P/8/8 b - - 0 58", false, false);
+        assert_insufficient_material::<Horde>("8/8/8/8/4N3/B7/k7/2B5 w - - 0 1", false, false);
     }
 
     #[cfg(feature = "variant")]
