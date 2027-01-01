@@ -310,9 +310,9 @@ bitflags! {
         const OPPOSITE_CHECK = 1 << 6;
 
         /// There are impossibly many checkers, two stepping checkers,
-        /// two sliding checkers are aligned, or check is not possible because
-        /// the en passant square implies that the last move was a double
-        /// pawn push.
+        /// two checkers on diagonals, two sliding checkers are aligned, or
+        /// check is not possible because the en passant square implies that the
+        /// last move was a double pawn push.
         ///
         /// Unlike [`PositionErrorKinds::OPPOSITE_CHECK`], this can be ignored
         /// using [`PositionError::ignore_impossible_check()`], but note that
@@ -3574,8 +3574,15 @@ fn validate<P: Position>(pos: &P, claims: SetupClaims) -> PositionErrorKinds {
             }
         } else {
             // There can be at most two checkers, and discovered checkers
-            // cannot be aligned.
-            if a != b && (checkers.count() > 2 || attacks::aligned(a, our_king, b)) {
+            // cannot be aligned. No piece can uncover check on one diagonal
+            // while giving check on the other, and no move (including
+            // promotions and en passant) uncovers both diagonals.
+            if a != b
+                && (checkers.count() > 2
+                    || attacks::aligned(a, our_king, b)
+                    || (checkers & attacks::bishop_attacks(our_king, Bitboard::EMPTY))
+                        .more_than_one())
+            {
                 errors |= PositionErrorKinds::IMPOSSIBLE_CHECK;
             }
         }
@@ -4906,6 +4913,22 @@ mod tests {
             (
                 "8/8/N7/2k5/N7/8/8/3K4 b - -",
                 PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "8/8/8/8/8/B1K5/3B4/1rkr4 b - -",
+                PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "8/8/8/3k4/8/1B3Q2/8/3K4 b - -",
+                PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "4k3/8/8/1B6/8/8/8/3KR3 b - -",
+                PositionErrorKinds::default(),
+            ),
+            (
+                "8/8/3Pk3/8/2Q5/8/8/3KR3 b - -", // Possible only be exd6 e.p.
+                PositionErrorKinds::default(),
             ),
             (
                 "1n1b1Q2/1b4rp/1q5P/2Pppr2/p2kP1pR/2NP4/P2Bq1K1/RQ3Br1 w - -",
