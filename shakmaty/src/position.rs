@@ -310,9 +310,9 @@ bitflags! {
         const OPPOSITE_CHECK = 1 << 6;
 
         /// There are impossibly many checkers, two stepping checkers,
-        /// two sliding checkers are aligned, or check is not possible because
-        /// the en passant square implies that the last move was a double
-        /// pawn push.
+        /// two checkers on diagonals, two sliding checkers are aligned, or
+        /// check is not possible because the en passant square implies that the
+        /// last move was a double pawn push.
         ///
         /// Unlike [`PositionErrorKinds::OPPOSITE_CHECK`], this can be ignored
         /// using [`PositionError::ignore_impossible_check()`], but note that
@@ -671,15 +671,18 @@ pub trait Position {
     /// Tests if a side has insufficient winning material.
     ///
     /// Returns `false` if there is any series of legal moves that allows
-    /// `color` to win the game.
+    /// `color` to win the game. The only exception is for positions where the
+    /// game is already over with
+    /// [a mate that is itself illegal](PositionErrorKinds::IMPOSSIBLE_CHECK).
     ///
     /// The converse is not necessarily true for this static check.
     /// The position might be locked up such that `color` can never win the
     /// game (even if `!color` cooperates), or insufficient material might only
     /// become apparent after a forced sequence of moves.
     ///
-    /// The minimum guarantee is: Looking only at the material configuration,
-    /// taking into account color complexes of bishops and knights, but not
+    /// The minimum guarantee for positions with
+    /// [strictly valid material](PositionErrorKinds::TOO_MUCH_MATERIAL) is:
+    /// Taking into account color complexes of bishops and knights, but not
     /// concrete piece positions, is there a position with the same material
     /// configuration where `color` can win with a series of legal moves?
     /// If not, then `color` has insufficient winning material.
@@ -1588,8 +1591,11 @@ pub(crate) mod variant {
             // As long as the opponent king is not alone there is always a chance
             // their own piece explodes next to it.
             if (self.board.by_color(!color) & !self.board.kings()).any() {
-                // Unless there are only bishops that cannot explode each other.
-                if self.board().occupied() == self.board().kings() | self.board().bishops() {
+                // Unless there are only bishops that cannot explode each other,
+                // and too few of them to block in their own king.
+                if self.board().occupied() == self.board().kings() | self.board().bishops()
+                    && !(self.board().by_color(!color) & self.board().bishops()).more_than_one()
+                {
                     if (self.board().bishops() & self.board().white() & Bitboard::DARK_SQUARES)
                         .is_empty()
                     {
@@ -1625,6 +1631,13 @@ pub(crate) mod variant {
             // Two knights can not mate against bare king.
             if self.board().occupied() == self.board().kings() | self.board().knights() {
                 return self.board().knights().count() <= 2;
+            }
+
+            // Bishops of the same color complex can not mate against bare king,
+            // because they never attack the orthogonally adjacent squares.
+            if self.board().occupied() == self.board().kings() | self.board().bishops() {
+                return (self.board().bishops() & Bitboard::DARK_SQUARES).is_empty()
+                    || (self.board().bishops() & Bitboard::LIGHT_SQUARES).is_empty();
             }
 
             false
@@ -1906,16 +1919,40 @@ pub(crate) mod variant {
                 false
             } else if self.board.by_color(!color).is_empty() {
                 true
-            } else if self.board.occupied() == self.board.bishops() {
-                // In a position with only bishops, check if all our bishops
-                // can be captured.
-                let we_some_on_light = (self.board.by_color(color) & Bitboard::LIGHT_SQUARES).any();
-                let we_some_on_dark = (self.board.by_color(color) & Bitboard::DARK_SQUARES).any();
-                let they_all_on_dark =
-                    (self.board.by_color(!color) & Bitboard::LIGHT_SQUARES).is_empty();
-                let they_all_on_light =
-                    (self.board.by_color(!color) & Bitboard::DARK_SQUARES).is_empty();
-                (we_some_on_light && they_all_on_dark) || (we_some_on_dark && they_all_on_light)
+            } else if (self.board.by_color(!color) & !self.board.bishops()).is_empty() {
+                // The opponent has only bishops. If they are all on one color
+                // complex, then our bishops on the other one are safe, and we
+                // can only win by getting stalemated.
+                let us = self.board.by_color(color);
+                let their_bishops = self.board.by_color(!color);
+                let safe_bishops = us
+                    & self.board.bishops()
+                    & match (
+                        (their_bishops & Bitboard::LIGHT_SQUARES).is_empty(),
+                        (their_bishops & Bitboard::DARK_SQUARES).is_empty(),
+                    ) {
+                        (true, _) => Bitboard::LIGHT_SQUARES,
+                        (_, true) => Bitboard::DARK_SQUARES,
+                        _ => Bitboard::EMPTY,
+                    };
+
+                // Exhaustive search shows that this requires pawns, supported by
+                // rooks and opposing bishops.
+                let pawns = (us & self.board.pawns()).count();
+                let their_bishops = their_bishops.count();
+                let blockers = pawns + (us & self.board.rooks()).count() + their_bishops;
+                match safe_bishops.count() {
+                    0 => false,
+                    // Would have to fill an entire color complex.
+                    _ if pawns == 0 => us.count() < 32,
+                    // Not covered by the search.
+                    _ if !is_standard_material(&self.board, color) => false,
+                    1 => false,
+                    2 => pawns < 2 || blockers < 4,
+                    5 if pawns == 3 && their_bishops == 1 => true,
+                    3..=5 => pawns < 3 || blockers < 6,
+                    _ => true,
+                }
             } else if self.board.occupied() == self.board.knights() {
                 match (
                     self.board.white().single_square(),
@@ -1983,7 +2020,12 @@ pub(crate) mod variant {
         ) -> Result<KingOfTheHill, PositionError<KingOfTheHill>> {
             let claims = SetupClaims::new(&setup);
             let pos = KingOfTheHill::from_setup_unchecked(setup, mode);
-            let errors = validate(&pos.chess, claims);
+            let mut errors = validate(&pos.chess, claims);
+
+            if (pos.us() & pos.board().kings() & Bitboard::CENTER).any() {
+                errors |= PositionErrorKinds::VARIANT;
+            }
+
             PositionError { pos, errors }.strict()
         }
 
@@ -2142,10 +2184,9 @@ pub(crate) mod variant {
             let pos = ThreeCheck::from_setup_unchecked(setup, mode);
             let mut errors = validate(&pos.chess, claims);
 
-            if pos
-                .remaining_checks
-                .iter()
-                .all(|remaining| remaining.is_zero())
+            let turn = pos.turn();
+            if pos.remaining_checks[turn].is_zero()
+                || (pos.remaining_checks[!turn].is_zero() && !pos.is_check())
             {
                 errors |= PositionErrorKinds::VARIANT;
             }
@@ -2716,7 +2757,6 @@ pub(crate) mod variant {
             }
 
             if pos.turn().is_black()
-                && (pos.board().white() & pos.board().kings() & Rank::Eighth).any()
                 && (pos.board().black() & pos.board().kings() & Rank::Eighth).any()
             {
                 errors |= PositionErrorKinds::VARIANT;
@@ -3000,6 +3040,10 @@ pub(crate) mod variant {
                         errors |= PositionErrorKinds::PAWNS_ON_BACKRANK;
                     }
                 }
+            }
+
+            if pos.them().is_empty() {
+                errors |= PositionErrorKinds::VARIANT;
             }
 
             PositionError { pos, errors }.strict()
@@ -3327,20 +3371,10 @@ pub(crate) mod variant {
                     );
                 }
             } else if horde_num == 3 {
-                // A king in the corner is mated by two knights and a bishop or three
-                // knights or the bishop pair and a knight/bishop.
-                if (horde.knight == 2 && horde.bishop == 1)
-                    || horde.knight == 3
-                    || has_bishop_pair(color)
-                {
-                    return false;
-                } else {
-                    // White has two same color bishops and a knight.
-                    // A king on A1 is mated by a bishop on B2, a bishop on C1 and a
-                    // knight on C3, as long as there is another black piece to waste
-                    // a tempo.
-                    return pieces_num == 1;
-                }
+                // A king in the corner is mated by any three minor pieces. In
+                // particular, two same color bishops and a knight can mate a lone king:
+                // A king on A1 is mated by bishops on A3 and B2 and a knight on C3.
+                return false;
             }
 
             true
@@ -3574,8 +3608,15 @@ fn validate<P: Position>(pos: &P, claims: SetupClaims) -> PositionErrorKinds {
             }
         } else {
             // There can be at most two checkers, and discovered checkers
-            // cannot be aligned.
-            if a != b && (checkers.count() > 2 || attacks::aligned(a, our_king, b)) {
+            // cannot be aligned. No piece can uncover check on one diagonal
+            // while giving check on the other, and no move (including
+            // promotions and en passant) uncovers both diagonals.
+            if a != b
+                && (checkers.count() > 2
+                    || attacks::aligned(a, our_king, b)
+                    || (checkers & attacks::bishop_attacks(our_king, Bitboard::EMPTY))
+                        .more_than_one())
+            {
                 errors |= PositionErrorKinds::IMPOSSIBLE_CHECK;
             }
         }
@@ -4429,6 +4470,7 @@ mod tests {
         assert_insufficient_material::<Chess>("5K2/8/8/1B6/8/k7/6b1/8 w - - 0 39", true, true);
         assert_insufficient_material::<Chess>("8/8/8/4k3/5b2/3K4/8/2B5 w - - 0 33", true, true);
         assert_insufficient_material::<Chess>("3b4/8/8/6b1/8/8/R7/K1k5 w - - 0 1", false, true);
+        assert_insufficient_material::<Chess>("8/8/3k4/8/8/8/B6b/KB6 b - - 0 1", false, false);
     }
 
     #[test]
@@ -4539,6 +4581,12 @@ mod tests {
         assert_insufficient_material::<Atomic>("3Q4/5kKB/8/8/8/8/8/8 b - - 0 1", false, true);
         assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/5K2/4bb2 w - - 0 1", true, false);
         assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/5K2/4nb2 w - - 0 1", true, false);
+        assert_insufficient_material::<Atomic>("kbB5/b7/8/8/8/8/8/1K6 w - - 0 1", false, true);
+        assert_insufficient_material::<Atomic>("8/8/3k4/8/8/8/B6b/KB6 b - - 0 1", true, false);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/3B4 w - - 0 1", true, true);
+        assert_insufficient_material::<Atomic>("3b4/2b1k3/1b6/8/8/8/6K1/8 b - - 0 1", true, true);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/2B5 w - - 0 1", false, true);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/3BN3 w - - 0 1", false, true);
 
         assert_insufficient_material::<Antichess>("8/4bk2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
         assert_insufficient_material::<Antichess>("4b3/5k2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
@@ -4552,6 +4600,30 @@ mod tests {
         assert_insufficient_material::<Antichess>(
             "8/8/6b1/8/3P4/8/5B2/8 w - - 0 1",
             false_negative,
+            false,
+        );
+        assert_insufficient_material::<Antichess>("8/8/8/8/8/2b5/8/R4B2 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>("Bb6/1P6/8/8/8/8/8/8 w - - 0 1", false, false);
+        assert_insufficient_material::<Antichess>("8/8/8/2b5/8/3B4/4B2P/8 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>("8/8/8/2b5/8/3B4/4BP1P/8 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>(
+            "8/8/8/8/8/4b1b1/4P1P1/5B1B w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "Bb6/1P6/BP6/1P6/8/8/8/8 w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "5bB1/5PRB/6P1/8/8/8/8/8 w - - 0 1",
+            false,
+            false,
+        );
+        assert_insufficient_material::<Antichess>(
+            "5bB1/5P1B/5PB1/5PRB/6P1/8/8/8 w - - 0 1",
+            false,
             false,
         );
 
@@ -4580,6 +4652,7 @@ mod tests {
 
         assert_insufficient_material::<Horde>("8/5k2/8/8/8/4NN2/8/8 w - - 0 1", true, false);
         assert_insufficient_material::<Horde>("8/8/8/7k/7P/7P/8/8 b - - 0 58", false, false);
+        assert_insufficient_material::<Horde>("8/8/8/8/4N3/B7/k7/2B5 w - - 0 1", false, false);
     }
 
     #[cfg(feature = "variant")]
@@ -4699,6 +4772,68 @@ mod tests {
                 winner: Color::White
             })
         );
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_variant_end_from_setup() {
+        use crate::variant::{Variant, VariantPosition};
+
+        for (variant, fen, valid) in [
+            // The king that just moved is on the hill.
+            (Variant::KingOfTheHill, "8/8/8/4k3/8/8/8/4K3 w - -", true),
+            (Variant::KingOfTheHill, "8/8/8/4k3/8/8/8/4K3 b - -", false),
+            (Variant::KingOfTheHill, "8/8/8/2k5/4K3/8/8/8 b - -", true),
+            (Variant::KingOfTheHill, "8/8/3k4/8/4K3/8/8/8 w - -", false),
+            // The side to move is in the final check.
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 0+3", true),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/4RK2 b - - 0+3", false),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/4RK2 w - - 0+3", false),
+            (Variant::ThreeCheck, "3k4/8/8/8/8/8/8/5K2 b - - 0+3", false),
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 0+0", false),
+            (Variant::ThreeCheck, "4k3/8/8/8/8/8/8/4RK2 b - - 1+0", false),
+            // Black reached the goal.
+            (Variant::RacingKings, "k7/8/8/8/8/8/8/7K w - -", true),
+            (Variant::RacingKings, "k7/8/8/8/8/8/8/7K b - -", false),
+            // White reached the goal, black can or could catch up.
+            (Variant::RacingKings, "7K/k7/8/8/8/8/8/8 b - -", true),
+            (Variant::RacingKings, "7K/8/k7/8/8/8/8/8 w - -", true),
+            (Variant::RacingKings, "k6K/8/8/8/8/8/8/8 w - -", true),
+            (Variant::RacingKings, "k6K/8/8/8/8/8/8/8 b - -", false),
+            // Horde captured.
+            (Variant::Horde, "4k3/8/8/8/8/8/8/8 w - -", true),
+            (Variant::Horde, "4k3/8/8/8/8/8/8/8 b - -", false),
+        ] {
+            let setup = fen.parse::<Fen>().expect("valid fen").into_setup();
+            let errors = VariantPosition::from_setup(variant, setup, CastlingMode::Standard)
+                .map_or_else(|err| err.kinds(), |_| PositionErrorKinds::empty());
+            let expected = if valid {
+                PositionErrorKinds::empty()
+            } else {
+                PositionErrorKinds::VARIANT
+            };
+            assert_eq!(errors, expected, "{variant:?} {fen}");
+        }
+    }
+
+    #[cfg(feature = "variant")]
+    #[test]
+    fn test_antichess_stalemate_with_too_much_material() {
+        use super::variant::Antichess;
+
+        for fen in [
+            "Bb6/1P6/8/4b1b1/4P1P1/4bB1B/4P1B1/5B1B w - - 0 1",
+            "BbB1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B/B1B1B1B1/1B1B1B1B w - - 0 1",
+        ] {
+            let pos: Antichess = fen
+                .parse::<Fen>()
+                .expect("valid fen")
+                .into_position(CastlingMode::Standard)
+                .or_else(PositionError::ignore_too_much_material)
+                .expect("valid position");
+            assert_eq!(pos.outcome().winner(), Some(White), "{fen}");
+            assert!(!pos.has_insufficient_material(White), "{fen}");
+        }
     }
 
     #[cfg(feature = "variant")]
@@ -4906,6 +5041,22 @@ mod tests {
             (
                 "8/8/N7/2k5/N7/8/8/3K4 b - -",
                 PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "8/8/8/8/8/B1K5/3B4/1rkr4 b - -",
+                PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "8/8/8/3k4/8/1B3Q2/8/3K4 b - -",
+                PositionErrorKinds::IMPOSSIBLE_CHECK,
+            ),
+            (
+                "4k3/8/8/1B6/8/8/8/3KR3 b - -",
+                PositionErrorKinds::default(),
+            ),
+            (
+                "8/8/3Pk3/8/2Q5/8/8/3KR3 b - -", // Possible only be exd6 e.p.
+                PositionErrorKinds::default(),
             ),
             (
                 "1n1b1Q2/1b4rp/1q5P/2Pppr2/p2kP1pR/2NP4/P2Bq1K1/RQ3Br1 w - -",
