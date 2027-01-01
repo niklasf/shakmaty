@@ -671,7 +671,9 @@ pub trait Position {
     /// Tests if a side has insufficient winning material.
     ///
     /// Returns `false` if there is any series of legal moves that allows
-    /// `color` to win the game.
+    /// `color` to win the game. The only exception is for positions where the
+    /// game is already over with
+    /// [a mate that is itself illegal](PositionErrorKinds::IMPOSSIBLE_CHECK).
     ///
     /// The converse is not necessarily true for this static check.
     /// The position might be locked up such that `color` can never win the
