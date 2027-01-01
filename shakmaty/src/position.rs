@@ -1909,11 +1909,14 @@ pub(crate) mod variant {
                 false
             } else if self.board.by_color(!color).is_empty() {
                 true
-            } else if self.board.occupied() == self.board.bishops() {
-                // In a position with only bishops, check if all our bishops
-                // can be captured.
-                let we_some_on_light = (self.board.by_color(color) & Bitboard::LIGHT_SQUARES).any();
-                let we_some_on_dark = (self.board.by_color(color) & Bitboard::DARK_SQUARES).any();
+            } else if (self.board.by_color(!color) & !self.board.bishops()).is_empty()
+                && (self.board.by_color(color) & self.board.pawns()).is_empty()
+            {
+                // The opponent has only bishops. Check if all our bishops can be
+                // captured. With pawns, we might promote or get stalemated.
+                let our_bishops = self.board.by_color(color) & self.board.bishops();
+                let we_some_on_light = (our_bishops & Bitboard::LIGHT_SQUARES).any();
+                let we_some_on_dark = (our_bishops & Bitboard::DARK_SQUARES).any();
                 let they_all_on_dark =
                     (self.board.by_color(!color) & Bitboard::LIGHT_SQUARES).is_empty();
                 let they_all_on_light =
@@ -4557,6 +4560,8 @@ mod tests {
             false_negative,
             false,
         );
+        assert_insufficient_material::<Antichess>("8/8/8/8/8/2b5/8/R4B2 w - - 0 1", true, false);
+        assert_insufficient_material::<Antichess>("Bb6/1P6/8/8/8/8/8/8 w - - 0 1", false, false);
 
         assert_insufficient_material::<KingOfTheHill>(
             "8/5k2/8/8/8/8/3K4/8 w - - 0 1",
