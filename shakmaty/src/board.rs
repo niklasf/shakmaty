@@ -38,7 +38,6 @@ use crate::{Bitboard, ByColor, ByRole, Color, File, Piece, Rank, Role, Square, a
 pub struct Board {
     by_role: ByRole<Bitboard>,
     by_color: ByColor<Bitboard>,
-    occupied: Bitboard,
 }
 
 impl Board {
@@ -56,7 +55,6 @@ impl Board {
                 black: Bitboard(0xffff_0000_0000_0000),
                 white: Bitboard(0xffff),
             },
-            occupied: Bitboard(0xffff_0000_0000_ffff),
         }
     }
 
@@ -74,7 +72,6 @@ impl Board {
                 white: Bitboard::EMPTY,
                 black: Bitboard::EMPTY,
             },
-            occupied: Bitboard::EMPTY,
         }
     }
 
@@ -124,11 +121,7 @@ impl Board {
             });
         }
 
-        Ok(Board {
-            by_role,
-            by_color,
-            occupied,
-        })
+        Ok(Board { by_role, by_color })
     }
 
     pub const fn into_bitboards(self) -> (ByRole<Bitboard>, ByColor<Bitboard>) {
@@ -245,7 +238,6 @@ impl Board {
                 black: Bitboard(0xffff_0000_0000_0000),
                 white: Bitboard(0xffff),
             },
-            occupied: Bitboard(0xffff_0000_0000_ffff),
         }
     }
 
@@ -264,7 +256,6 @@ impl Board {
                 black: Bitboard(0x0f0f),
                 white: Bitboard(0xf0f0),
             },
-            occupied: Bitboard(0xffff),
         }
     }
 
@@ -283,13 +274,12 @@ impl Board {
                 black: Bitboard(0xffff_0000_0000_0000),
                 white: Bitboard(0x0000_0066_ffff_ffff),
             },
-            occupied: Bitboard(0xffff_0066_ffff_ffff),
         }
     }
 
     #[inline]
     pub const fn occupied(&self) -> Bitboard {
-        self.occupied
+        self.by_color.white.with_const(self.by_color.black)
     }
 
     #[inline]
@@ -380,7 +370,7 @@ impl Board {
 
     #[inline]
     pub fn role_at(&self, sq: Square) -> Option<Role> {
-        if self.occupied.contains(sq) {
+        if self.occupied().contains(sq) {
             Some(self.by_role.find_or_king(|r| r.contains(sq)))
         } else {
             None // catch early
@@ -405,7 +395,6 @@ impl Board {
         if let Some(p) = piece {
             self.by_role.get_mut(p.role).toggle(sq);
             self.by_color.get_mut(p.color).toggle(sq);
-            self.occupied.toggle(sq);
         }
         piece
     }
@@ -414,7 +403,6 @@ impl Board {
     pub fn discard_piece_at(&mut self, sq: Square) {
         self.by_role.as_mut().for_each(|r| r.discard(sq));
         self.by_color.as_mut().for_each(|c| c.discard(sq));
-        self.occupied.discard(sq);
     }
 
     #[inline]
@@ -422,12 +410,11 @@ impl Board {
         self.discard_piece_at(sq);
         self.by_role.get_mut(role).toggle(sq);
         self.by_color.get_mut(color).toggle(sq);
-        self.occupied.toggle(sq);
     }
 
     #[inline]
     pub(crate) fn set_new_piece_at(&mut self, sq: Square, Piece { color, role }: Piece) {
-        assert!(self.occupied.insert(sq));
+        debug_assert!(!self.occupied().contains(sq));
         self.by_role.get_mut(role).toggle(sq);
         self.by_color.get_mut(color).toggle(sq);
     }
@@ -450,7 +437,7 @@ impl Board {
 
     pub fn attacks_from(&self, sq: Square) -> Bitboard {
         self.piece_at(sq).map_or(Bitboard(0), |piece| {
-            attacks::attacks(sq, piece, self.occupied)
+            attacks::attacks(sq, piece, self.occupied())
         })
     }
 
@@ -481,7 +468,6 @@ impl Board {
         // for use with custom transformations.
         self.by_role.as_mut().for_each(|r| *r = f(*r));
         self.by_color.as_mut().for_each(|c| *c = f(*c));
-        self.occupied = self.by_color.white | self.by_color.black;
     }
 
     /// Mirror the board vertically. See [`Bitboard::flip_vertical`].
@@ -547,29 +533,29 @@ impl Board {
 
     #[inline]
     pub const fn is_empty(&self) -> bool {
-        self.occupied.is_empty()
+        self.occupied().is_empty()
     }
 
     pub fn first(&self) -> Option<(Square, Piece)> {
-        self.occupied
+        self.occupied()
             .first()
             .and_then(|sq| self.piece_at(sq).map(|piece| (sq, piece)))
     }
 
     pub fn last(&self) -> Option<(Square, Piece)> {
-        self.occupied
+        self.occupied()
             .last()
             .and_then(|sq| self.piece_at(sq).map(|piece| (sq, piece)))
     }
 
     pub fn pop_front(&mut self) -> Option<(Square, Piece)> {
-        self.occupied
+        self.occupied()
             .first()
             .and_then(|sq| self.remove_piece_at(sq).map(|piece| (sq, piece)))
     }
 
     pub fn pop_back(&mut self) -> Option<(Square, Piece)> {
-        self.occupied
+        self.occupied()
             .last()
             .and_then(|sq| self.remove_piece_at(sq).map(|piece| (sq, piece)))
     }
@@ -706,8 +692,8 @@ bincode::impl_borrow_decode!(Board);
 /// Iterator over the pieces of a [`Board`].
 #[derive(Debug, Clone)]
 pub struct Iter<'a> {
-    squares: bitboard::IntoIter,
     board: &'a Board,
+    squares: bitboard::IntoIter,
 }
 
 impl Iterator for Iter<'_> {
@@ -760,8 +746,8 @@ impl<'a> IntoIterator for &'a Board {
 
     fn into_iter(self) -> Iter<'a> {
         Iter {
-            squares: self.occupied.into_iter(),
             board: self,
+            squares: self.occupied().into_iter(),
         }
     }
 }
@@ -770,6 +756,7 @@ impl<'a> IntoIterator for &'a Board {
 #[derive(Debug, Clone, Eq, PartialEq, Hash)]
 pub struct IntoIter {
     inner: Board,
+    squares: Bitboard,
 }
 
 impl IntoIter {
@@ -783,7 +770,9 @@ impl Iterator for IntoIter {
     type Item = (Square, Piece);
 
     fn next(&mut self) -> Option<(Square, Piece)> {
-        self.inner.pop_front()
+        self.squares
+            .pop_front()
+            .and_then(|sq| self.inner.remove_piece_at(sq).map(|piece| (sq, piece)))
     }
 
     #[inline]
@@ -805,13 +794,15 @@ impl Iterator for IntoIter {
 impl ExactSizeIterator for IntoIter {
     #[inline]
     fn len(&self) -> usize {
-        self.inner.occupied.count()
+        self.squares.count()
     }
 }
 
 impl DoubleEndedIterator for IntoIter {
     fn next_back(&mut self) -> Option<(Square, Piece)> {
-        self.inner.pop_back()
+        self.squares
+            .pop_back()
+            .and_then(|sq| self.inner.remove_piece_at(sq).map(|piece| (sq, piece)))
     }
 }
 
@@ -822,7 +813,10 @@ impl IntoIterator for Board {
     type Item = (Square, Piece);
 
     fn into_iter(self) -> IntoIter {
-        IntoIter { inner: self }
+        IntoIter {
+            squares: self.occupied(),
+            inner: self,
+        }
     }
 }
 
@@ -885,6 +879,21 @@ mod tests {
         let mut board = Board::new();
         board.set_piece_at(Square::A3, White.pawn());
         assert_eq!(board.piece_at(Square::A3), Some(White.pawn()));
+    }
+
+    #[test]
+    fn test_into_iter() {
+        let mut iter = Board::new().into_iter();
+        assert_eq!(iter.len(), 32);
+        assert_eq!(iter.next(), Some((Square::A1, White.rook())));
+        assert_eq!(iter.next_back(), Some((Square::H8, Black.rook())));
+        assert_eq!(iter.len(), 30);
+
+        let board = iter.clone().into_board();
+        assert_eq!(board.occupied().count(), 30);
+        assert_eq!(board.piece_at(Square::A1), None);
+        assert_eq!(board.piece_at(Square::H8), None);
+        assert!(iter.eq(board.iter()));
     }
 
     #[test]
