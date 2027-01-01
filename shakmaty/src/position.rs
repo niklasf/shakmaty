@@ -1632,6 +1632,13 @@ pub(crate) mod variant {
                 return self.board().knights().count() <= 2;
             }
 
+            // Bishops of the same color complex can not mate against bare king,
+            // because they never attack the orthogonally adjacent squares.
+            if self.board().occupied() == self.board().kings() | self.board().bishops() {
+                return (self.board().bishops() & Bitboard::DARK_SQUARES).is_empty()
+                    || (self.board().bishops() & Bitboard::LIGHT_SQUARES).is_empty();
+            }
+
             false
         }
 
@@ -4554,6 +4561,10 @@ mod tests {
         assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/5K2/4nb2 w - - 0 1", true, false);
         assert_insufficient_material::<Atomic>("kbB5/b7/8/8/8/8/8/1K6 w - - 0 1", false, true);
         assert_insufficient_material::<Atomic>("8/8/3k4/8/8/8/B6b/KB6 b - - 0 1", true, false);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/3B4 w - - 0 1", true, true);
+        assert_insufficient_material::<Atomic>("3b4/2b1k3/1b6/8/8/8/6K1/8 b - - 0 1", true, true);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/2B5 w - - 0 1", false, true);
+        assert_insufficient_material::<Atomic>("8/5k2/8/8/8/8/2B1K3/3BN3 w - - 0 1", false, true);
 
         assert_insufficient_material::<Antichess>("8/4bk2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
         assert_insufficient_material::<Antichess>("4b3/5k2/8/8/8/8/3KB3/8 w - - 0 1", false, false);
